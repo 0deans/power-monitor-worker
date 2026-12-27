@@ -1,6 +1,7 @@
 import { formatDuration, localRange, localTime, type Snapshot } from "./status.ts";
+import type { ScheduleOffset } from "./outage.ts";
 
-export type BotCommand = "start" | "status" | "uptime" | "last" | "info" | "help";
+export type BotCommand = "start" | "status" | "uptime" | "last" | "schedule" | "info" | "help";
 
 export interface BotCommandInfo {
   command: BotCommand;
@@ -9,6 +10,7 @@ export interface BotCommandInfo {
 
 export const BOT_COMMANDS: readonly BotCommandInfo[] = [
   { command: "status", description: "Чи є зараз світло" },
+  { command: "schedule", description: "Графік відключень" },
   { command: "uptime", description: "Скільки триває поточний стан" },
   { command: "last", description: "Останнє відключення" },
   { command: "info", description: "Налаштування бота" },
@@ -21,6 +23,15 @@ export interface CommandEvent {
   command: BotCommand;
   chatId: string;
   messageId: number;
+  scheduleOffset?: ScheduleOffset;
+}
+
+export interface CallbackEvent {
+  kind: "callback";
+  chatId: string;
+  messageId: number;
+  callbackQueryId: string;
+  scheduleOffset: ScheduleOffset;
 }
 
 export interface AddedToChatEvent {
@@ -28,7 +39,7 @@ export interface AddedToChatEvent {
   chatId: string;
 }
 
-export type TelegramEvent = CommandEvent | AddedToChatEvent;
+export type TelegramEvent = CommandEvent | CallbackEvent | AddedToChatEvent;
 
 export interface HomeStatusView {
   snapshot: Snapshot | undefined;
@@ -50,12 +61,34 @@ const readChatId = (chat: unknown): string | undefined => {
   return String(id);
 };
 
-const parseBotCommand = (text: string): BotCommand | undefined => {
-  const match = /^\/([a-z]+)(?:@[a-zA-Z0-9_]+)?(?:\s|$)/.exec(text.trim());
+const parseScheduleOffsetArg = (rawArg: string | undefined): ScheduleOffset => {
+  if (!rawArg) {
+    return 0;
+  }
+  const normalized = rawArg.trim().toLowerCase();
+  if (normalized === "вчора" || normalized === "yesterday" || normalized === "-1") {
+    return -1;
+  }
+  if (
+    normalized === "завтра" ||
+    normalized === "tomorrow" ||
+    normalized === "+1" ||
+    normalized === "1"
+  ) {
+    return 1;
+  }
+  return 0;
+};
+
+const parseBotCommand = (
+  text: string,
+): { command: BotCommand; scheduleOffset?: ScheduleOffset } | undefined => {
+  const match = /^\/([a-z]+)(?:@[a-zA-Z0-9_]+)?(?:\s+(\S+))?/.exec(text.trim());
   if (!match) {
     return undefined;
   }
   const name = match[1];
+  const arg = match[2];
   switch (name) {
     case "start":
     case "status":
@@ -63,7 +96,10 @@ const parseBotCommand = (text: string): BotCommand | undefined => {
     case "last":
     case "info":
     case "help": {
-      return name;
+      return { command: name };
+    }
+    case "schedule": {
+      return { command: "schedule", scheduleOffset: parseScheduleOffsetArg(arg) };
     }
     default: {
       return undefined;
@@ -84,11 +120,67 @@ const parseMessageEvent = (message: unknown): CommandEvent | undefined => {
   if (typeof text !== "string") {
     return undefined;
   }
-  const command = parseBotCommand(text);
-  if (!command) {
+  const parsed = parseBotCommand(text);
+  if (!parsed) {
     return undefined;
   }
-  return { kind: "command", command, chatId, messageId };
+  if (parsed.scheduleOffset !== undefined) {
+    return {
+      kind: "command",
+      command: parsed.command,
+      chatId,
+      messageId,
+      scheduleOffset: parsed.scheduleOffset,
+    };
+  }
+  return { kind: "command", command: parsed.command, chatId, messageId };
+};
+
+const parseCallbackData = (data: string): ScheduleOffset | undefined => {
+  switch (data) {
+    case "schedule:-1": {
+      return -1;
+    }
+    case "schedule:0": {
+      return 0;
+    }
+    case "schedule:1": {
+      return 1;
+    }
+    default: {
+      return undefined;
+    }
+  }
+};
+
+const parseCallbackEvent = (callback: unknown): CallbackEvent | undefined => {
+  if (!isRecord(callback)) {
+    return undefined;
+  }
+  const id = callback["id"];
+  const data = callback["data"];
+  const message = callback["message"];
+  if (typeof id !== "string" || typeof data !== "string" || !isRecord(message)) {
+    return undefined;
+  }
+  const scheduleOffset = parseCallbackData(data);
+  const chatId = readChatId(message["chat"]);
+  const messageId = message["message_id"];
+  if (
+    scheduleOffset === undefined ||
+    !chatId ||
+    typeof messageId !== "number" ||
+    !Number.isSafeInteger(messageId)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "callback",
+    chatId,
+    messageId,
+    callbackQueryId: id,
+    scheduleOffset,
+  };
 };
 
 const parseAddedToChatEvent = (update: unknown): AddedToChatEvent | undefined => {
@@ -119,6 +211,10 @@ const parseAddedToChatEvent = (update: unknown): AddedToChatEvent | undefined =>
 export const parseTelegramUpdate = (payload: unknown): TelegramEvent | undefined => {
   if (!isRecord(payload)) {
     return undefined;
+  }
+  const callbackEvent = parseCallbackEvent(payload["callback_query"]);
+  if (callbackEvent) {
+    return callbackEvent;
   }
   const messageEvent = parseMessageEvent(payload["message"]);
   if (messageEvent) {
@@ -213,17 +309,20 @@ const formatInfoMessage = (view: HomeStatusView, now: number): string => {
   if (snapshot) {
     stateText = snapshot.offline ? "🔴 світла немає" : "🟢 світло є";
   }
-  return [
+  const lines = [
     "ℹ️ Монітор світла",
     `Стан: ${stateText}`,
     "Інтервал: 60 с · поріг: 3 хв",
     `Час: ${localTime(now)} (Київ)`,
-    `У черзі: ${view.queueLength}/64`,
-  ].join("\n");
+  ];
+  if (view.queueLength > 0) {
+    lines.push(`У черзі: ${view.queueLength}/64`);
+  }
+  return lines.join("\n");
 };
 
 export const formatCommandReply = (
-  command: BotCommand,
+  command: Exclude<BotCommand, "schedule">,
   view: HomeStatusView,
   now: number,
 ): string => {

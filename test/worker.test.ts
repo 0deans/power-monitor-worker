@@ -44,8 +44,38 @@ await test("authenticated heartbeats and Telegram webhook commands work end to e
             TELEGRAM_BOT_TOKEN: "dummy",
             TELEGRAM_CHAT_ID: "-123",
             TELEGRAM_WEBHOOK_SECRET: webhookSecret,
+            OUTAGE_STREET: "вул. Тестова",
+            OUTAGE_HOUSE: "12А",
+            OUTAGE_REGION_ID: "1",
+            OUTAGE_DSO_ID: "100",
           },
           outboundService: async (request) => {
+            if (request.url.includes("addresses/v2/streets")) {
+              return Response.json([{ id: 10, value: "вул. Тестова" }]);
+            }
+            if (request.url.includes("addresses/v2/houses")) {
+              return Response.json([{ id: 101, value: "12А" }]);
+            }
+            if (request.url.includes("addresses/v2/group")) {
+              return Response.json({ group: 7, subgroup: 1 });
+            }
+            if (request.url.includes("planned-outages")) {
+              return Response.json({
+                "7.1": {
+                  today: {
+                    date: "2026-12-27T00:00:00+02:00",
+                    status: "ScheduleApplies",
+                    slots: [{ start: 810, end: 1260, type: "Definite" }],
+                  },
+                  tomorrow: {
+                    date: "2026-12-28T00:00:00+02:00",
+                    status: "WaitingForSchedule",
+                    slots: [],
+                  },
+                  updatedOn: "2026-12-27T10:33:37+00:00",
+                },
+              });
+            }
             deliveries.push({ url: request.url, body: await request.json() });
             delivered.resolve();
             return Response.json({ ok: true });
@@ -149,6 +179,27 @@ await test("authenticated heartbeats and Telegram webhook commands work end to e
     });
     assert.equal(promotedResponse.status, 200);
     assert.equal(deliveries.length, 3);
+
+    const scheduleResponse = await postTelegram({
+      message: { message_id: 77, chat: { id: -123 }, text: "/schedule" },
+    });
+    assert.equal(scheduleResponse.status, 200);
+    assert.equal(deliveries.length, 4);
+    const scheduleDelivery = deliveries[3];
+    assert.ok(scheduleDelivery && isSentPayload(scheduleDelivery.body));
+    assert.match(scheduleDelivery.body.text, /📅 Графік \(7\.1\)/);
+
+    const callbackResponse = await postTelegram({
+      callback_query: {
+        id: "cb-77",
+        data: "schedule:1",
+        message: { message_id: 78, chat: { id: -123 } },
+      },
+    });
+    assert.equal(callbackResponse.status, 200);
+    assert.equal(deliveries.length, 6);
+    assert.equal(deliveries[4]?.url, "https://api.telegram.org/botdummy/answerCallbackQuery");
+    assert.equal(deliveries[5]?.url, "https://api.telegram.org/botdummy/editMessageText");
   } finally {
     await runtime.dispose();
   }

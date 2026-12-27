@@ -43,6 +43,83 @@ await test("parses bot commands with and without bot username suffix", () => {
     }),
     undefined,
   );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 14,
+        chat: { id: -1001234567890 },
+        text: "/schedule",
+      },
+    }),
+    {
+      kind: "command",
+      command: "schedule",
+      chatId: "-1001234567890",
+      messageId: 14,
+      scheduleOffset: 0,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 15,
+        chat: { id: -1001234567890 },
+        text: "/schedule завтра",
+      },
+    }),
+    {
+      kind: "command",
+      command: "schedule",
+      chatId: "-1001234567890",
+      messageId: 15,
+      scheduleOffset: 1,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 16,
+        chat: { id: -1001234567890 },
+        text: "/schedule@example_bot вчора",
+      },
+    }),
+    {
+      kind: "command",
+      command: "schedule",
+      chatId: "-1001234567890",
+      messageId: 16,
+      scheduleOffset: -1,
+    },
+  );
+});
+
+await test("parses schedule callback queries and ignores unknown payloads", () => {
+  assert.deepEqual(
+    parseTelegramUpdate({
+      callback_query: {
+        id: "cb-1",
+        data: "schedule:1",
+        message: { message_id: 99, chat: { id: -1001234567890 } },
+      },
+    }),
+    {
+      kind: "callback",
+      chatId: "-1001234567890",
+      messageId: 99,
+      callbackQueryId: "cb-1",
+      scheduleOffset: 1,
+    },
+  );
+  assert.equal(
+    parseTelegramUpdate({
+      callback_query: {
+        id: "cb-2",
+        data: "other:action",
+        message: { message_id: 99, chat: { id: -1001234567890 } },
+      },
+    }),
+    undefined,
+  );
 });
 
 await test("parses bot-added events without firing on promotions or non-bots", () => {
@@ -89,7 +166,7 @@ await test("formats compact Ukrainian replies for empty, online, and offline sta
   assert.match(formatCommandReply("help", empty, now), /^Команди:\n\/status — Чи є зараз світло/);
   assert.equal(
     formatCommandReply("info", empty, now),
-    "ℹ️ Монітор світла\nСтан: ⏳ очікування\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)\nУ черзі: 0/64",
+    "ℹ️ Монітор світла\nСтан: ⏳ очікування\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)",
   );
 
   const online = {
@@ -115,6 +192,10 @@ await test("formats compact Ukrainian replies for empty, online, and offline sta
   assert.equal(
     formatCommandReply("last", online, now),
     "Останнє відключення:\n27.12, 14:10 → 17:06 (2 год 56 хв)",
+  );
+  assert.equal(
+    formatCommandReply("info", online, now),
+    "ℹ️ Монітор світла\nСтан: 🟢 світло є\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)\nУ черзі: 2/64",
   );
 
   const offline = {

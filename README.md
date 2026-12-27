@@ -4,10 +4,11 @@ Cloudflare Worker (strict TypeScript 7, SQLite-backed Durable Object) that track
 
 ## Architecture
 
-- `src/worker.ts` — HTTP routing (`/heartbeat`, `/telegram`), constant-time secret verification, Durable Object `Home` (storage + alarm scheduling)
-- `src/status.ts` — state transitions, `Europe/Kyiv` formatting, duration formatting, Ukrainian alert text
-- `src/commands.ts` — Telegram update parser (type guards), welcome message, Ukrainian command replies
-- `src/telegram.ts` — `sendMessage` transport (8 s timeout) and rate-limit retry backoff
+- `src/worker.ts` — HTTP routing (`/heartbeat`, `/telegram`), constant-time secret verification, Durable Object `Home` (storage + alarm scheduling + outage cache)
+- `src/status.ts` — state transitions, compact `Europe/Kyiv` formatting, duration formatting, Ukrainian alert text
+- `src/outage.ts` — dynamic YASNO address→queue lookup, schedule fetch/cache (optional HTTPS mirror fallback), outage/recovery matching, `/schedule` rendering
+- `src/commands.ts` — Telegram update parser (type guards, inline button callbacks), welcome message, Ukrainian command replies
+- `src/telegram.ts` — `sendMessage`, `editMessageText`, `answerCallbackQuery` transport (8 s timeout) and rate-limit retry backoff
 
 ## Development
 
@@ -39,6 +40,11 @@ Set all secrets in Cloudflare (**Settings → Variables and Secrets** as **Secre
 | `TELEGRAM_CHAT_ID` | Negative numeric group ID (`^-[0-9]+$`) | `/heartbeat` alerts, `/telegram` replies |
 | `DEVICE_TOKEN` | 64 lowercase hex chars (`^[a-f0-9]{64}$`) | `/heartbeat` auth (same value on device) |
 | `TELEGRAM_WEBHOOK_SECRET` | 32–256 chars (`^[A-Za-z0-9_-]{32,256}$`) | `/telegram` webhook auth (optional for `/heartbeat`) |
+| `OUTAGE_REGION_ID` | Numeric region ID from YASNO `addresses/v2/regions` | Dynamic queue lookup & `/schedule` (required for feature; keep as Secret) |
+| `OUTAGE_DSO_ID` | Numeric DSO ID from YASNO `addresses/v2/regions` | Dynamic queue lookup & `/schedule` (required for feature; keep as Secret) |
+| `OUTAGE_STREET` | Street name as listed in YASNO (e.g. `вул. ...`) | Dynamic queue lookup & `/schedule` (required for feature; keep as Secret) |
+| `OUTAGE_HOUSE` | House number (e.g. `12А`) | Dynamic queue lookup & `/schedule` (required for feature; keep as Secret) |
+| `OUTAGE_MIRROR_URL` | Optional HTTPS fallback JSON mirror URL | Used only if YASNO schedule fetch fails |
 
 Generate a 32-byte random hex value for `DEVICE_TOKEN` or `TELEGRAM_WEBHOOK_SECRET`:
 
@@ -114,12 +120,13 @@ try {
   $webhook = @{
     url = "https://<your-domain>/telegram"
     secret_token = $secret
-    allowed_updates = @("message", "my_chat_member")
+    allowed_updates = @("message", "my_chat_member", "callback_query")
   } | ConvertTo-Json
   Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setWebhook" -ContentType "application/json; charset=utf-8" -Body $webhook
   $commands = @{
     commands = @(
       @{ command = "status"; description = "Чи є зараз світло" },
+      @{ command = "schedule"; description = "Графік відключень" },
       @{ command = "uptime"; description = "Скільки триває поточний стан" },
       @{ command = "last"; description = "Останнє відключення" },
       @{ command = "info"; description = "Налаштування бота" },
@@ -158,11 +165,12 @@ All messages are in Ukrainian with `Europe/Kyiv` timestamps.
 
 | Command | Output |
 | --- | --- |
-| `/status` | Current state, last heartbeat age, alarm threshold, queued alert count |
+| `/status` | Current state, last heartbeat age, queued alert count (if non-zero) |
+| `/schedule` | Daily outage schedule with `Вчора / Сьогодні / Завтра` buttons (or `/schedule вчора` / `/schedule завтра`) |
 | `/uptime` | Duration of current online/offline state |
-| `/last` | Last heartbeat time and previous recorded outage gap |
-| `/info` | Monitor settings, timezone, and queue size |
-| `/help` | Command list and connectivity-loss note |
+| `/last` | Last recorded outage interval and duration |
+| `/info` | Monitor settings, Kyiv time, and queue size (only when non-zero) |
+| `/help` | Command list |
 | `/start` | Welcome message and command list |
 
 When added to `TELEGRAM_CHAT_ID` (`my_chat_member`: `left`/`kicked` → `member`/`administrator`), the bot posts the welcome message once. Admin promotions do not re-trigger it. Updates from **any other chat** (including private DMs) are silently ignored with `200`. Optionally disable **Allow Groups** in `@BotFather` → **Bot Settings** to block adding the bot to new groups (existing membership remains).

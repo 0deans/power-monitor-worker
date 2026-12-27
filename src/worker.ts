@@ -5,12 +5,28 @@ import {
   welcomeMessage,
   type HomeStatusView,
 } from "./commands.ts";
-import { advance, timeout, type Snapshot } from "./status.ts";
-import { notify, reply, type TelegramSettings } from "./telegram.ts";
+import {
+  annotateOutage,
+  annotateRecovery,
+  formatScheduleMessage,
+  readOutageConfig,
+  refreshOutageCache,
+  scheduleKeyboard,
+  type OutageCache,
+  type ScheduleOffset,
+  type ScheduleResponse,
+} from "./outage.ts";
+import { advance, timeout, type Snapshot, type TransitionEvent } from "./status.ts";
+import { answerCallback, editMessage, notify, reply, type TelegramSettings } from "./telegram.ts";
 
 interface Env extends TelegramSettings {
   DEVICE_TOKEN: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  OUTAGE_STREET?: string;
+  OUTAGE_HOUSE?: string;
+  OUTAGE_REGION_ID?: string;
+  OUTAGE_DSO_ID?: string;
+  OUTAGE_MIRROR_URL?: string;
   HOME: DurableObjectNamespace<Home>;
 }
 
@@ -18,6 +34,8 @@ interface StoredHome extends Snapshot {
   queue: string[];
   retry: number;
 }
+
+const OUTAGE_STORAGE_KEY = "outages";
 
 const matchesSecret = (expectedSecret: string, suppliedSecret: string): boolean => {
   const encoder = new TextEncoder();
@@ -60,13 +78,64 @@ const toSnapshot = (state: StoredHome): Snapshot => {
   return snapshot;
 };
 
+const enrichTransitionMessages = (
+  messages: string[],
+  events: TransitionEvent[],
+  cache: OutageCache | undefined,
+): string[] => {
+  if (!cache) {
+    return messages;
+  }
+  return messages.map((text, index) => {
+    const event = events[index];
+    if (!event) {
+      return text;
+    }
+    if (event.kind === "outage") {
+      const notes = annotateOutage(cache.days, event.last);
+      return notes.length > 0 ? [text, ...notes].join("\n") : text;
+    }
+    if (event.kind === "recovery") {
+      const notes = annotateRecovery(cache.days, event.start, event.end);
+      return notes.length > 0 ? [text, ...notes].join("\n") : text;
+    }
+    return text;
+  });
+};
+
 export class Home extends DurableObject<Env> {
+  private async loadOrRefreshOutages(now: number): Promise<OutageCache | undefined> {
+    const config = readOutageConfig(this.env);
+    if (!config) {
+      return undefined;
+    }
+    const existing = await this.ctx.storage.get<OutageCache>(OUTAGE_STORAGE_KEY);
+    const updated = await refreshOutageCache(config, existing, now);
+    if (updated !== existing) {
+      await this.ctx.storage.put(OUTAGE_STORAGE_KEY, updated);
+    }
+    return updated;
+  }
+
   private async update(heartbeat: boolean): Promise<void> {
     const storage = this.ctx.storage;
     const state = await storage.get<StoredHome>("home");
     const now = Date.now();
     const result = advance(state, now, heartbeat);
-    const queue = [...(state?.queue ?? []), ...result.messages];
+    const needsSchedule = result.events.some((event) => {
+      return event.kind === "outage" || event.kind === "recovery";
+    });
+    let outageCache: OutageCache | undefined;
+    if (needsSchedule) {
+      try {
+        outageCache = await this.loadOrRefreshOutages(now);
+      } catch {
+        console.error("Could not refresh outage schedule for alert");
+        outageCache = await storage.get<OutageCache>(OUTAGE_STORAGE_KEY);
+      }
+    }
+    const enrichedMessages = enrichTransitionMessages(result.messages, result.events, outageCache);
+    const queue = [...(state?.queue ?? []), ...enrichedMessages];
     if (queue.length > 64) {
       console.error("Telegram backlog exceeded 64 alerts, retaining latest events");
       queue.splice(0, queue.length - 64);
@@ -120,6 +189,27 @@ export class Home extends DurableObject<Env> {
     return {
       snapshot: toSnapshot(state),
       queueLength: state.queue.length,
+    };
+  }
+
+  async getSchedule(offset: ScheduleOffset): Promise<ScheduleResponse | undefined> {
+    const config = readOutageConfig(this.env);
+    if (!config) {
+      return undefined;
+    }
+    const now = Date.now();
+    const cache = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        return await this.loadOrRefreshOutages(now);
+      } catch {
+        console.error("Failed to fetch outage schedule for command");
+        return await this.ctx.storage.get<OutageCache>(OUTAGE_STORAGE_KEY);
+      }
+    });
+    const effectiveCache: OutageCache = cache ?? { days: {} };
+    return {
+      text: formatScheduleMessage(effectiveCache, now, offset),
+      replyMarkup: scheduleKeyboard(offset),
     };
   }
 
@@ -180,6 +270,7 @@ const handleTelegramWebhook = async (request: Request, env: Env): Promise<Respon
   if (!event || event.chatId !== env.TELEGRAM_CHAT_ID) {
     return new Response(null, { status: 200 });
   }
+  const home = env.HOME.getByName("home");
   if (event.kind === "added_to_chat") {
     const sent = await reply(env, { text: welcomeMessage() });
     if (!sent) {
@@ -187,7 +278,40 @@ const handleTelegramWebhook = async (request: Request, env: Env): Promise<Respon
     }
     return new Response(null, { status: 200 });
   }
-  const view = await env.HOME.getByName("home").status();
+  if (event.kind === "callback") {
+    await answerCallback(env, event.callbackQueryId);
+    const schedule = await home.getSchedule(event.scheduleOffset);
+    if (!schedule) {
+      return new Response(null, { status: 200 });
+    }
+    const edited = await editMessage(env, {
+      messageId: event.messageId,
+      text: schedule.text,
+      replyMarkup: schedule.replyMarkup,
+    });
+    if (!edited) {
+      console.error("Failed to update schedule message");
+    }
+    return new Response(null, { status: 200 });
+  }
+  if (event.command === "schedule") {
+    const schedule = await home.getSchedule(event.scheduleOffset ?? 0);
+    const sent = schedule
+      ? await reply(env, {
+          text: schedule.text,
+          replyToMessageId: event.messageId,
+          replyMarkup: schedule.replyMarkup,
+        })
+      : await reply(env, {
+          text: "ℹ️ Адресу для графіка ще не налаштовано.",
+          replyToMessageId: event.messageId,
+        });
+    if (!sent) {
+      console.error("Failed to send schedule reply");
+    }
+    return new Response(null, { status: 200 });
+  }
+  const view = await home.status();
   const text = formatCommandReply(event.command, view, Date.now());
   const sent = await reply(env, { text, replyToMessageId: event.messageId });
   if (!sent) {

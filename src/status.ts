@@ -10,8 +10,28 @@ export interface Snapshot {
   lastOutage?: OutageRecord;
 }
 
+export interface OnlineEvent {
+  kind: "online";
+  at: number;
+}
+
+export interface OutageEvent {
+  kind: "outage";
+  last: number;
+  deadline: number;
+}
+
+export interface RecoveryEvent {
+  kind: "recovery";
+  start: number;
+  end: number;
+}
+
+export type TransitionEvent = OnlineEvent | OutageEvent | RecoveryEvent;
+
 export interface AdvanceResult extends Snapshot {
   messages: string[];
+  events: TransitionEvent[];
 }
 
 export const timeout = 180_000;
@@ -107,7 +127,13 @@ export const formatDuration = (totalSeconds: number): string => {
 };
 
 const withOptionalOutage = (
-  base: { last: number; offline: boolean; since: number; messages: string[] },
+  base: {
+    last: number;
+    offline: boolean;
+    since: number;
+    messages: string[];
+    events: TransitionEvent[];
+  },
   lastOutage: OutageRecord | undefined,
 ): AdvanceResult => {
   if (!lastOutage) {
@@ -119,6 +145,7 @@ const withOptionalOutage = (
     since: base.since,
     lastOutage,
     messages: base.messages,
+    events: base.events,
   };
 };
 
@@ -128,12 +155,14 @@ export const advance = (
   heartbeat: boolean,
 ): AdvanceResult => {
   const messages: string[] = [];
+  const events: TransitionEvent[] = [];
   if (!previous) {
     if (!heartbeat) {
       throw new Error("Missing heartbeat history");
     }
     messages.push(`🟢 Світло є\nМонітор запущено · ${localTime(now)}`);
-    return { last: now, offline: false, since: now, messages };
+    events.push({ kind: "online", at: now });
+    return { last: now, offline: false, since: now, messages, events };
   }
 
   let offline = previous.offline;
@@ -146,6 +175,7 @@ export const advance = (
     offline = true;
     since = last;
     messages.push(["🔴 Світла немає", `Останній сигнал: ${localTime(last)}`].join("\n"));
+    events.push({ kind: "outage", last, deadline });
   }
   if (heartbeat && offline) {
     const seconds = Math.floor((now - last) / 1000);
@@ -154,10 +184,14 @@ export const advance = (
         "\n",
       ),
     );
+    events.push({ kind: "recovery", start: last, end: now });
     offline = false;
     since = now;
     lastOutage = { start: last, end: now };
   }
 
-  return withOptionalOutage({ last: heartbeat ? now : last, offline, since, messages }, lastOutage);
+  return withOptionalOutage(
+    { last: heartbeat ? now : last, offline, since, messages, events },
+    lastOutage,
+  );
 };
