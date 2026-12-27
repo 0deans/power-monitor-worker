@@ -53,6 +53,59 @@ pnpm exec wrangler secret put DEVICE_TOKEN
 
 Each `wrangler secret put` command prompts interactively without writing values to source files or shell history. Keep credentials out of source files, chat and shell history. Give the device just the deployed hostname and device token. A token change requires updating the device too.
 
+## Bot commands (Ukrainian)
+
+All bot alerts and replies are sent in Ukrainian with `Europe/Kyiv` timestamps. When the bot is added to the configured group, it sends a welcome message with the available commands:
+
+- `/status` — current power/connectivity status, last heartbeat time, and alarm threshold
+- `/uptime` — how long the current online or offline state has lasted
+- `/last` — last heartbeat time and the previous recorded outage gap
+- `/info` — monitor configuration and notification queue count
+- `/help` — command list and connectivity-loss caveat
+- `/start` — welcome message and command overview
+
+To enable interactive commands and welcome messages, add a `TELEGRAM_WEBHOOK_SECRET` secret (32–256 characters using `A-Z`, `a-z`, `0-9`, `_`, or `-`) to the Worker:
+
+~~~powershell
+pnpm exec wrangler secret put TELEGRAM_WEBHOOK_SECRET
+~~~
+
+Then register the Telegram webhook and command menu in PowerShell (hidden prompts keep secrets out of shell history):
+
+~~~powershell
+$tokenSecure = Read-Host "TELEGRAM_BOT_TOKEN" -AsSecureString
+$secretSecure = Read-Host "TELEGRAM_WEBHOOK_SECRET" -AsSecureString
+$tBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($tokenSecure)
+$sBstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secretSecure)
+try {
+  $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($tBstr)
+  $secret = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($sBstr)
+  $webhook = @{
+    url = "https://<your-domain>/telegram"
+    secret_token = $secret
+    allowed_updates = @("message", "my_chat_member")
+  } | ConvertTo-Json
+  Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setWebhook" -ContentType "application/json; charset=utf-8" -Body $webhook
+  $commands = @{
+    commands = @(
+      @{ command = "status"; description = "Поточний стан світла і зв'язку" },
+      @{ command = "uptime"; description = "Скільки часу триває поточний стан" },
+      @{ command = "last"; description = "Останній сигнал і попереднє відключення" },
+      @{ command = "info"; description = "Налаштування та інформація про монітор" },
+      @{ command = "help"; description = "Довідка та список команд" },
+      @{ command = "start"; description = "Привітання та опис бота" }
+    )
+  } | ConvertTo-Json -Depth 4
+  Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setMyCommands" -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($commands))
+} finally {
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tBstr)
+  [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($sBstr)
+  Remove-Variable token, secret -ErrorAction SilentlyContinue
+}
+~~~
+
+`POST /telegram` returns `503` if `TELEGRAM_WEBHOOK_SECRET` is not configured, `401` on invalid secret header, and `400` on invalid JSON. Updates from other chats are ignored with `200` so home status is never leaked. `POST /heartbeat` does not depend on `TELEGRAM_WEBHOOK_SECRET`.
+
 ## Contract and alerts
 
 Send an empty HTTPS POST to /heartbeat with an Authorization header containing Bearer, a space and the device token. The Worker returns 204 after recording a valid heartbeat, 401 for invalid authentication, 503 for missing configuration, 405 for other methods and 404 for other paths. A 204 does not guarantee Telegram delivery.
@@ -64,4 +117,4 @@ Send an empty HTTPS POST to /heartbeat with an Authorization header containing B
 
 Verify live operation by disconnecting the reporting device for over three minutes and then restoring it. Check both timestamps and ensure routine reports stay quiet. Use pnpm exec wrangler tail for delivery errors.
 
-State transitions and timestamps live in src/status.ts, Telegram transport in src/telegram.ts, and HTTP authentication, persistence and alarm handling in src/worker.ts. See the [Durable Object storage API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) and [Telegram Bot API](https://core.telegram.org/bots/api).
+State transitions and timestamps live in src/status.ts, command parsing and Ukrainian replies in src/commands.ts, Telegram transport in src/telegram.ts, and HTTP authentication, persistence and alarm handling in src/worker.ts. See the [Durable Object storage API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/) and [Telegram Bot API](https://core.telegram.org/bots/api).
