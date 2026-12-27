@@ -78,38 +78,59 @@ await test("parses bot-added events without firing on promotions or non-bots", (
   );
 });
 
-await test("formats Ukrainian replies for empty, online, and offline states", () => {
-  const now = Date.UTC(2026, 0, 1, 10, 0, 0);
+await test("formats compact Ukrainian replies for empty, online, and offline states", () => {
+  const now = Date.UTC(2026, 11, 27, 15, 6, 0);
   const empty = { snapshot: undefined, queueLength: 0 };
-  assert.match(formatCommandReply("status", empty, now), /Ще не отримано жодного сигналу/);
-  assert.match(formatCommandReply("uptime", empty, now), /Даних ще немає/);
-  assert.match(formatCommandReply("last", empty, now), /Ще не було жодного сигналу/);
-  assert.match(formatCommandReply("start", empty, now), /Доступні команди/);
+  assert.equal(formatCommandReply("status", empty, now), "⏳ Очікую перший сигнал від датчика.");
+  assert.equal(formatCommandReply("uptime", empty, now), "⏳ Даних ще немає.");
+  assert.equal(formatCommandReply("last", empty, now), "⏳ Даних ще немає.");
   assert.equal(formatCommandReply("start", empty, now), welcomeMessage());
-  assert.match(formatCommandReply("help", empty, now), /Довідка монітора світла/);
-  assert.match(formatCommandReply("info", empty, now), /Europe\/Kyiv/);
+  assert.match(welcomeMessage(), /^👋 Привіт! Я стежу за світлом удома\./);
+  assert.match(formatCommandReply("help", empty, now), /^Команди:\n\/status — Чи є зараз світло/);
+  assert.equal(
+    formatCommandReply("info", empty, now),
+    "ℹ️ Монітор світла\nСтан: ⏳ очікування\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)\nУ черзі: 0/64",
+  );
 
   const online = {
     snapshot: {
-      last: now - 30_000,
+      last: now - 42_000,
       offline: false,
-      since: now - 3_600_000,
-      lastOutage: { start: now - 7_200_000, end: now - 3_600_000 },
+      since: now - 15_120_000,
+      lastOutage: {
+        start: Date.UTC(2026, 11, 27, 12, 10, 0),
+        end: Date.UTC(2026, 11, 27, 15, 6, 0),
+      },
     },
     queueLength: 2,
   };
-  const statusText = formatCommandReply("status", online, now);
-  assert.match(statusText, /Світло та зв'язок є/);
-  assert.match(statusText, /30 с тому/);
-  assert.match(statusText, /Черга невідправлених сповіщень: 2/);
-  assert.match(formatCommandReply("uptime", online, now), /1 год/);
-  assert.match(formatCommandReply("last", online, now), /Останнє зафіксоване відключення/);
+  assert.equal(
+    formatCommandReply("status", online, now),
+    "🟢 Світло є\nСигнал: 42 с тому (27.12 17:05)\nУ черзі сповіщень: 2",
+  );
+  assert.equal(
+    formatCommandReply("uptime", online, now),
+    "🟢 Світло є вже 4 год 12 хв\nЗ: 27.12 12:54",
+  );
+  assert.equal(
+    formatCommandReply("last", online, now),
+    "Останнє відключення:\n27.12, 14:10 → 17:06 (2 год 56 хв)",
+  );
 
   const offline = {
-    snapshot: { last: now - 240_000, offline: true },
+    snapshot: { last: now - 840_000, offline: true },
     queueLength: 0,
   };
-  assert.match(formatCommandReply("status", offline, now), /Можливе відключення світла/);
-  assert.match(formatCommandReply("uptime", offline, now), /4 хв/);
-  assert.match(formatCommandReply("last", offline, now), /Зафіксованих відключень ще не було/);
+  assert.equal(
+    formatCommandReply("status", offline, now),
+    "🔴 Світла немає\nВже: 14 хв (з 27.12 16:52)",
+  );
+  assert.equal(
+    formatCommandReply("uptime", offline, now),
+    "🔴 Світла немає вже 14 хв\nЗ: 27.12 16:52",
+  );
+  assert.equal(
+    formatCommandReply("last", offline, now),
+    "Відключень ще не було.\nОстанній сигнал: 27.12 16:52",
+  );
 });

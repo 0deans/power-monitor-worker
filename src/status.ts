@@ -19,12 +19,73 @@ export const thresholdMs = timeout;
 
 const formatter = new Intl.DateTimeFormat("uk-UA", {
   timeZone: "Europe/Kyiv",
-  dateStyle: "medium",
-  timeStyle: "medium",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
 });
 
+interface KyivTimestampParts {
+  dateKey: string;
+  date: string;
+  clock: string;
+}
+
+const getKyivParts = (time: number): KyivTimestampParts => {
+  const parts = formatter.formatToParts(time);
+  let year = "";
+  let month = "";
+  let day = "";
+  let hour = "";
+  let minute = "";
+  for (const part of parts) {
+    switch (part.type) {
+      case "year": {
+        year = part.value;
+        break;
+      }
+      case "month": {
+        month = part.value;
+        break;
+      }
+      case "day": {
+        day = part.value;
+        break;
+      }
+      case "hour": {
+        hour = part.value;
+        break;
+      }
+      case "minute": {
+        minute = part.value;
+        break;
+      }
+      default: {
+        break;
+      }
+    }
+  }
+  return {
+    dateKey: `${year}-${month}-${day}`,
+    date: `${day}.${month}`,
+    clock: `${hour}:${minute}`,
+  };
+};
+
 export const localTime = (time: number): string => {
-  return `${formatter.format(time)} (Київ)`;
+  const parts = getKyivParts(time);
+  return `${parts.date} ${parts.clock}`;
+};
+
+export const localRange = (start: number, end: number): string => {
+  const startParts = getKyivParts(start);
+  const endParts = getKyivParts(end);
+  if (startParts.dateKey === endParts.dateKey) {
+    return `${startParts.date}, ${startParts.clock} → ${endParts.clock}`;
+  }
+  return `${startParts.date} ${startParts.clock} → ${endParts.date} ${endParts.clock}`;
 };
 
 export const formatDuration = (totalSeconds: number): string => {
@@ -33,20 +94,16 @@ export const formatDuration = (totalSeconds: number): string => {
   const hours = Math.floor((safeSeconds % 86_400) / 3_600);
   const minutes = Math.floor((safeSeconds % 3_600) / 60);
   const seconds = safeSeconds % 60;
-  const parts: string[] = [];
   if (days > 0) {
-    parts.push(`${days} д`);
+    return hours > 0 ? `${days} д ${hours} год` : `${days} д`;
   }
   if (hours > 0) {
-    parts.push(`${hours} год`);
+    return minutes > 0 ? `${hours} год ${minutes} хв` : `${hours} год`;
   }
   if (minutes > 0) {
-    parts.push(`${minutes} хв`);
+    return seconds > 0 ? `${minutes} хв ${seconds} с` : `${minutes} хв`;
   }
-  if (seconds > 0 || parts.length === 0) {
-    parts.push(`${seconds} с`);
-  }
-  return parts.join(" ");
+  return `${seconds} с`;
 };
 
 const withOptionalOutage = (
@@ -75,7 +132,7 @@ export const advance = (
     if (!heartbeat) {
       throw new Error("Missing heartbeat history");
     }
-    messages.push(`🟢 Монітор світла онлайн\nЧас: ${localTime(now)}`);
+    messages.push(`🟢 Світло є\nМонітор запущено · ${localTime(now)}`);
     return { last: now, offline: false, since: now, messages };
   }
 
@@ -88,23 +145,14 @@ export const advance = (
   if (!offline && now >= deadline) {
     offline = true;
     since = last;
-    messages.push(
-      [
-        "🔴 Можливе відключення світла",
-        `Останній сигнал: ${localTime(last)}`,
-        `Поріг тривоги (3 хв) досягнуто: ${localTime(deadline)}`,
-        "Можлива також проблема з Wi-Fi або інтернетом.",
-      ].join("\n"),
-    );
+    messages.push(["🔴 Світла немає", `Останній сигнал: ${localTime(last)}`].join("\n"));
   }
   if (heartbeat && offline) {
     const seconds = Math.floor((now - last) / 1000);
     messages.push(
-      [
-        "🟢 Сигнал відновлено",
-        `Час: ${localTime(now)}`,
-        `Перерва: ${formatDuration(seconds)}`,
-      ].join("\n"),
+      ["🟢 Світло з'явилося", `Не було: ${formatDuration(seconds)}`, `Час: ${localTime(now)}`].join(
+        "\n",
+      ),
     );
     offline = false;
     since = now;

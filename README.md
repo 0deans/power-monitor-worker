@@ -119,12 +119,12 @@ try {
   Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setWebhook" -ContentType "application/json; charset=utf-8" -Body $webhook
   $commands = @{
     commands = @(
-      @{ command = "status"; description = "Поточний стан світла і зв'язку" },
-      @{ command = "uptime"; description = "Скільки часу триває поточний стан" },
-      @{ command = "last"; description = "Останній сигнал і попереднє відключення" },
-      @{ command = "info"; description = "Налаштування та інформація про монітор" },
-      @{ command = "help"; description = "Довідка та список команд" },
-      @{ command = "start"; description = "Привітання та опис бота" }
+      @{ command = "status"; description = "Чи є зараз світло" },
+      @{ command = "uptime"; description = "Скільки триває поточний стан" },
+      @{ command = "last"; description = "Останнє відключення" },
+      @{ command = "info"; description = "Налаштування бота" },
+      @{ command = "help"; description = "Список команд" },
+      @{ command = "start"; description = "Про бота" }
     )
   } | ConvertTo-Json -Depth 4
   Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setMyCommands" -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($commands))
@@ -151,9 +151,9 @@ Both calls should return `ok: True`.
 
 All messages are in Ukrainian with `Europe/Kyiv` timestamps.
 
-- **First heartbeat**: sends one online message (`🟢 Монітор світла онлайн`). Send heartbeats every 60 s.
-- **After 3 minutes of silence**: sends one possible-outage alert (`🔴 Можливе відключення світла`). Power, Wi-Fi, DNS, TLS, and internet failures all look identical.
-- **Recovery heartbeat**: sends `🟢 Сигнал відновлено` with the gap duration and updates `lastOutage`.
+- **First heartbeat**: sends one startup message (`🟢 Світло є` / `Монітор запущено · DD.MM HH:MM`). Send heartbeats every 60 s.
+- **After 3 minutes of silence**: sends one outage alert (`🔴 Світла немає` / `Останній сигнал: DD.MM HH:MM`). Power, Wi-Fi, DNS, TLS, and internet failures all produce the same gap.
+- **Recovery heartbeat**: sends `🟢 Світло з'явилося` with the outage duration and timestamp, and updates `lastOutage`.
 - **Retries & backlog**: failed Telegram deliveries retry after at least 60 s (respecting `retry_after`). A lost acknowledgement can duplicate a message. Backlog overflow keeps the newest 64 messages and logs an error.
 
 | Command | Output |

@@ -98,7 +98,7 @@ await test("authenticated heartbeats and Telegram webhook commands work end to e
     assert.equal(onlineDelivery.url, "https://api.telegram.org/botdummy/sendMessage");
     assert.ok(isSentPayload(onlineDelivery.body));
     assert.equal(onlineDelivery.body.chat_id, "-123");
-    assert.match(onlineDelivery.body.text, /Монітор світла онлайн/);
+    assert.match(onlineDelivery.body.text, /🟢 Світло є\nМонітор запущено/);
 
     const postTelegram = async (payload: unknown): Promise<Response> => {
       return await runtime.dispatchFetch(telegramUrl, {
@@ -124,7 +124,7 @@ await test("authenticated heartbeats and Telegram webhook commands work end to e
     assert.equal(deliveries.length, 2);
     const statusDelivery = deliveries[1];
     assert.ok(statusDelivery && isSentPayload(statusDelivery.body));
-    assert.match(statusDelivery.body.text, /Світло та зв'язок є/);
+    assert.match(statusDelivery.body.text, /🟢 Світло є\nСигнал:/);
     assert.deepEqual(statusDelivery.body.reply_parameters, { message_id: 42 });
 
     const addedResponse = await postTelegram({
@@ -138,7 +138,7 @@ await test("authenticated heartbeats and Telegram webhook commands work end to e
     assert.equal(deliveries.length, 3);
     const welcomeDelivery = deliveries[2];
     assert.ok(welcomeDelivery && isSentPayload(welcomeDelivery.body));
-    assert.match(welcomeDelivery.body.text, /Привіт! Я монітор наявності світла/);
+    assert.match(welcomeDelivery.body.text, /👋 Привіт! Я стежу за світлом удома\./);
 
     const promotedResponse = await postTelegram({
       my_chat_member: {

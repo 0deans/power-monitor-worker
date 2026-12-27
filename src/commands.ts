@@ -1,4 +1,4 @@
-import { formatDuration, localTime, thresholdMs, type Snapshot } from "./status.ts";
+import { formatDuration, localRange, localTime, type Snapshot } from "./status.ts";
 
 export type BotCommand = "start" | "status" | "uptime" | "last" | "info" | "help";
 
@@ -8,12 +8,12 @@ export interface BotCommandInfo {
 }
 
 export const BOT_COMMANDS: readonly BotCommandInfo[] = [
-  { command: "status", description: "Поточний стан світла і зв'язку" },
-  { command: "uptime", description: "Скільки часу триває поточний стан" },
-  { command: "last", description: "Останній сигнал і попереднє відключення" },
-  { command: "info", description: "Налаштування та інформація про монітор" },
-  { command: "help", description: "Довідка та список команд" },
-  { command: "start", description: "Привітання та опис бота" },
+  { command: "status", description: "Чи є зараз світло" },
+  { command: "uptime", description: "Скільки триває поточний стан" },
+  { command: "last", description: "Останнє відключення" },
+  { command: "info", description: "Налаштування бота" },
+  { command: "help", description: "Список команд" },
+  { command: "start", description: "Про бота" },
 ] as const;
 
 export interface CommandEvent {
@@ -136,24 +136,17 @@ const commandListText = (): string => {
 
 export const welcomeMessage = (): string => {
   return [
-    "👋 Привіт! Я монітор наявності світла та зв'язку вдома.",
+    "👋 Привіт! Я стежу за світлом удома.",
     "",
-    "Пристрій надсилає сигнал щохвилини. Якщо сигналу немає понад 3 хвилини, я повідомлю про можливе відключення світла, а потім — про відновлення та тривалість перерви.",
+    "Повідомляю, коли світло зникає та з'являється знову.",
     "",
-    "Доступні команди:",
+    "Команди:",
     commandListText(),
   ].join("\n");
 };
 
 const formatHelpMessage = (): string => {
-  return [
-    "ℹ️ Довідка монітора світла",
-    "",
-    "Доступні команди:",
-    commandListText(),
-    "",
-    "Важливо: система відстежує втрату зв'язку від датчика. Відключення світла, Wi-Fi або інтернету дають однакове сповіщення.",
-  ].join("\n");
+  return ["Команди:", commandListText()].join("\n");
 };
 
 const elapsedSeconds = (fromMs: number, nowMs: number): number => {
@@ -164,37 +157,24 @@ const formatQueueLine = (queueLength: number): string | undefined => {
   if (queueLength <= 0) {
     return undefined;
   }
-  return `Черга невідправлених сповіщень: ${queueLength}`;
+  return `У черзі сповіщень: ${queueLength}`;
 };
 
 const formatStatusMessage = (view: HomeStatusView, now: number): string => {
   const snapshot = view.snapshot;
-  const thresholdMinutes = Math.round(thresholdMs / 60_000);
   if (!snapshot) {
-    return [
-      "⏳ Ще не отримано жодного сигналу від пристрою.",
-      "Очікую перше підключення після запуску датчика.",
-    ].join("\n");
+    return "⏳ Очікую перший сигнал від датчика.";
   }
   const age = formatDuration(elapsedSeconds(snapshot.last, now));
   const queueLine = formatQueueLine(view.queueLength);
   if (snapshot.offline) {
-    const lines = [
-      "🔴 Можливе відключення світла",
-      `Останній сигнал: ${localTime(snapshot.last)}`,
-      `Без сигналу вже: ${age}`,
-      "Примітка: також можлива проблема з Wi-Fi або інтернетом.",
-    ];
+    const lines = ["🔴 Світла немає", `Вже: ${age} (з ${localTime(snapshot.last)})`];
     if (queueLine) {
       lines.push(queueLine);
     }
     return lines.join("\n");
   }
-  const lines = [
-    "🟢 Світло та зв'язок є",
-    `Останній сигнал: ${localTime(snapshot.last)} (${age} тому)`,
-    `Поріг тривоги: ${thresholdMinutes} хв без сигналу`,
-  ];
+  const lines = ["🟢 Світло є", `Сигнал: ${age} тому (${localTime(snapshot.last)})`];
   if (queueLine) {
     lines.push(queueLine);
   }
@@ -204,62 +184,42 @@ const formatStatusMessage = (view: HomeStatusView, now: number): string => {
 const formatUptimeMessage = (view: HomeStatusView, now: number): string => {
   const snapshot = view.snapshot;
   if (!snapshot) {
-    return "⏳ Даних ще немає — пристрій ще не надсилав сигнал.";
+    return "⏳ Даних ще немає.";
   }
   const since = snapshot.since ?? snapshot.last;
   const duration = formatDuration(elapsedSeconds(since, now));
   if (snapshot.offline) {
-    return [
-      `🔴 Без сигналу вже: ${duration}`,
-      `Останній сигнал був: ${localTime(snapshot.last)}`,
-    ].join("\n");
+    return [`🔴 Світла немає вже ${duration}`, `З: ${localTime(since)}`].join("\n");
   }
-  return [
-    `🟢 На зв'язку безперервно: ${duration}`,
-    `Від: ${localTime(since)}`,
-    `Останній сигнал: ${localTime(snapshot.last)}`,
-  ].join("\n");
+  return [`🟢 Світло є вже ${duration}`, `З: ${localTime(since)}`].join("\n");
 };
 
-const formatLastMessage = (view: HomeStatusView, now: number): string => {
+const formatLastMessage = (view: HomeStatusView): string => {
   const snapshot = view.snapshot;
   if (!snapshot) {
-    return "⏳ Ще не було жодного сигналу від пристрою.";
+    return "⏳ Даних ще немає.";
   }
-  const age = formatDuration(elapsedSeconds(snapshot.last, now));
-  const lines = [`📡 Останній сигнал: ${localTime(snapshot.last)} (${age} тому)`];
   if (snapshot.lastOutage) {
-    const gap = formatDuration(elapsedSeconds(snapshot.lastOutage.start, snapshot.lastOutage.end));
-    lines.push(
-      "",
-      "Останнє зафіксоване відключення:",
-      `Початок: ${localTime(snapshot.lastOutage.start)}`,
-      `Відновлення: ${localTime(snapshot.lastOutage.end)}`,
-      `Тривалість: ${gap}`,
-    );
-  } else {
-    lines.push("", "Зафіксованих відключень ще не було.");
+    const { start, end } = snapshot.lastOutage;
+    const gap = formatDuration(elapsedSeconds(start, end));
+    return ["Останнє відключення:", `${localRange(start, end)} (${gap})`].join("\n");
   }
-  return lines.join("\n");
+  return ["Відключень ще не було.", `Останній сигнал: ${localTime(snapshot.last)}`].join("\n");
 };
 
 const formatInfoMessage = (view: HomeStatusView, now: number): string => {
   const snapshot = view.snapshot;
-  let stateText = "⏳ очікування першого сигналу";
+  let stateText = "⏳ очікування";
   if (snapshot) {
-    stateText = snapshot.offline ? "🔴 можливе відключення" : "🟢 онлайн";
+    stateText = snapshot.offline ? "🔴 світла немає" : "🟢 світло є";
   }
-  const lines = [
-    "⚙️ Інформація про монітор світла",
-    `Поточний стан: ${stateText}`,
-    "Часовий пояс: Europe/Kyiv",
-    "Інтервал сигналів: кожні 60 с",
-    "Поріг сповіщення про відключення: 3 хв",
-    "Максимум черги сповіщень: 64",
-    `У черзі зараз: ${view.queueLength}`,
-    `Поточний час: ${localTime(now)}`,
-  ];
-  return lines.join("\n");
+  return [
+    "ℹ️ Монітор світла",
+    `Стан: ${stateText}`,
+    "Інтервал: 60 с · поріг: 3 хв",
+    `Час: ${localTime(now)} (Київ)`,
+    `У черзі: ${view.queueLength}/64`,
+  ].join("\n");
 };
 
 export const formatCommandReply = (
@@ -281,7 +241,7 @@ export const formatCommandReply = (
       return formatUptimeMessage(view, now);
     }
     case "last": {
-      return formatLastMessage(view, now);
+      return formatLastMessage(view);
     }
     case "info": {
       return formatInfoMessage(view, now);
