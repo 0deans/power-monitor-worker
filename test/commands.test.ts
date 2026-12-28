@@ -91,9 +91,93 @@ await test("parses bot commands with and without bot username suffix", () => {
       scheduleOffset: -1,
     },
   );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 17,
+        chat: { id: -1001234567890 },
+        text: "/alerts",
+      },
+    }),
+    { kind: "command", command: "alerts", chatId: "-1001234567890", messageId: 17 },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 18,
+        chat: { id: -1001234567890 },
+        text: "/alerts off",
+      },
+    }),
+    {
+      kind: "command",
+      command: "alerts",
+      chatId: "-1001234567890",
+      messageId: 18,
+      alertsToggle: false,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 19,
+        chat: { id: -1001234567890 },
+        text: "/alerts on",
+      },
+    }),
+    {
+      kind: "command",
+      command: "alerts",
+      chatId: "-1001234567890",
+      messageId: 19,
+      alertsToggle: true,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 20,
+        chat: { id: -1001234567890 },
+        text: "/alerts@example_bot вимк",
+      },
+    }),
+    {
+      kind: "command",
+      command: "alerts",
+      chatId: "-1001234567890",
+      messageId: 20,
+      alertsToggle: false,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 21,
+        chat: { id: -1001234567890 },
+        text: "/alerts увімк",
+      },
+    }),
+    {
+      kind: "command",
+      command: "alerts",
+      chatId: "-1001234567890",
+      messageId: 21,
+      alertsToggle: true,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      message: {
+        message_id: 22,
+        chat: { id: -1001234567890 },
+        text: "/alerts maybe",
+      },
+    }),
+    { kind: "command", command: "alerts", chatId: "-1001234567890", messageId: 22 },
+  );
 });
 
-await test("parses schedule callback queries and ignores unknown payloads", () => {
+await test("parses schedule and alerts callback queries and ignores unknown payloads", () => {
   assert.deepEqual(
     parseTelegramUpdate({
       callback_query: {
@@ -103,11 +187,43 @@ await test("parses schedule callback queries and ignores unknown payloads", () =
       },
     }),
     {
-      kind: "callback",
+      kind: "schedule_callback",
       chatId: "-1001234567890",
       messageId: 99,
       callbackQueryId: "cb-1",
       scheduleOffset: 1,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      callback_query: {
+        id: "cb-off",
+        data: "alerts:off",
+        message: { message_id: 100, chat: { id: -1001234567890 } },
+      },
+    }),
+    {
+      kind: "alerts_callback",
+      chatId: "-1001234567890",
+      messageId: 100,
+      callbackQueryId: "cb-off",
+      enabled: false,
+    },
+  );
+  assert.deepEqual(
+    parseTelegramUpdate({
+      callback_query: {
+        id: "cb-on",
+        data: "alerts:on",
+        message: { message_id: 101, chat: { id: -1001234567890 } },
+      },
+    }),
+    {
+      kind: "alerts_callback",
+      chatId: "-1001234567890",
+      messageId: 101,
+      callbackQueryId: "cb-on",
+      enabled: true,
     },
   );
   assert.equal(
@@ -180,6 +296,7 @@ await test("formats compact Ukrainian replies for empty, online, and offline sta
       },
     },
     queueLength: 2,
+    scheduleAlertsEnabled: true,
   };
   assert.equal(
     formatCommandReply("status", online, now),
@@ -195,12 +312,13 @@ await test("formats compact Ukrainian replies for empty, online, and offline sta
   );
   assert.equal(
     formatCommandReply("info", online, now),
-    "ℹ️ Монітор світла\nСтан: 🟢 світло є\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)\nУ черзі: 2/64",
+    "ℹ️ Монітор світла\nСтан: 🟢 світло є\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)\nЗміни графіків: увімкнено\nУ черзі: 2/64",
   );
 
   const offline = {
     snapshot: { last: now - 840_000, offline: true },
     queueLength: 0,
+    scheduleAlertsEnabled: false,
   };
   assert.equal(
     formatCommandReply("status", offline, now),
@@ -213,5 +331,9 @@ await test("formats compact Ukrainian replies for empty, online, and offline sta
   assert.equal(
     formatCommandReply("last", offline, now),
     "Відключень ще не було.\nОстанній сигнал: 27.12 16:52",
+  );
+  assert.equal(
+    formatCommandReply("info", offline, now),
+    "ℹ️ Монітор світла\nСтан: 🔴 світла немає\nІнтервал: 60 с · поріг: 3 хв\nЧас: 27.12 17:06 (Київ)\nЗміни графіків: вимкнено",
   );
 });

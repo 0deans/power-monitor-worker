@@ -6,12 +6,13 @@
   "scripts": {
     "test": "node --test test/*.test.ts",
     "deploy": "wrangler deploy",
+    "sync:telegram": "node scripts/sync-telegram.ts",
     "dev": "wrangler dev",
-    "typecheck": "tsc --noEmit && tsc -p test",
-    "lint": "oxlint --type-aware --deny-warnings src test",
-    "format": "oxfmt --write src test",
+    "typecheck": "tsc --noEmit && tsc -p test && tsc -p scripts",
+    "lint": "oxlint --type-aware --deny-warnings src test scripts",
+    "format": "oxfmt --write src test scripts",
     "bundle": "wrangler deploy --dry-run",
-    "check": "pnpm run typecheck && pnpm run lint && oxfmt --check src test && pnpm test && pnpm run bundle"
+    "check": "pnpm run typecheck && pnpm run lint && oxfmt --check src test scripts && pnpm test && pnpm run bundle"
   },
   "devDependencies": {
     "oxfmt": "0.84.0",

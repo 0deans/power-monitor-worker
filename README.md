@@ -4,11 +4,13 @@ Cloudflare Worker (strict TypeScript 7, SQLite-backed Durable Object) that track
 
 ## Architecture
 
-- `src/worker.ts` — HTTP routing (`/heartbeat`, `/telegram`), constant-time secret verification, Durable Object `Home` (storage + alarm scheduling + outage cache)
+- `src/worker.ts` — HTTP routing (`/heartbeat`, `/telegram`), cron handler (`scheduled`), constant-time secret verification, Durable Object `Home` (storage + alarm scheduling + outage cache + alert preferences)
 - `src/status.ts` — state transitions, compact `Europe/Kyiv` formatting, duration formatting, Ukrainian alert text
 - `src/outage.ts` — dynamic YASNO address→queue lookup, schedule fetch/cache (optional HTTPS mirror fallback), outage/recovery matching, `/schedule` rendering
+- `src/schedule-alerts.ts` — schedule diffing, Ukrainian change alert formatting, `/alerts` toggle keyboard and status text, env kill switch
 - `src/commands.ts` — Telegram update parser (type guards, inline button callbacks), welcome message, Ukrainian command replies
 - `src/telegram.ts` — `sendMessage`, `editMessageText`, `answerCallbackQuery` transport (8 s timeout) and rate-limit retry backoff
+- `scripts/sync-telegram.ts` — deploy-time `setMyCommands` sync reading `BOT_COMMANDS` directly from `src/commands.ts`
 
 ## Development
 
@@ -21,11 +23,12 @@ pnpm run check
 
 | Script | Effect |
 | --- | --- |
-| `pnpm run typecheck` | TypeScript 7 check for `src/` and `test/` |
+| `pnpm run typecheck` | TypeScript 7 check for `src/`, `test/`, and `scripts/` |
 | `pnpm run lint` | Type-aware Oxlint with warnings denied |
-| `pnpm run format` | Format `src/` and `test/` with Oxfmt |
+| `pnpm run format` | Format `src/`, `test/`, and `scripts/` with Oxfmt |
 | `pnpm test` | Unit tests + Miniflare integration test (no live secrets or device) |
 | `pnpm run bundle` | `wrangler deploy --dry-run` |
+| `pnpm run sync:telegram` | Register `BOT_COMMANDS` via Telegram `setMyCommands` (requires `TELEGRAM_BOT_TOKEN` in env) |
 | `pnpm run check` | Runs typecheck, lint, format check, tests, and bundle |
 | `pnpm run dev` | Local Wrangler dev server |
 | `pnpm run deploy` | Deploy with Wrangler |
@@ -45,6 +48,7 @@ Set all secrets in Cloudflare (**Settings → Variables and Secrets** as **Secre
 | `OUTAGE_STREET` | Street name as listed in YASNO (e.g. `вул. ...`) | Dynamic queue lookup & `/schedule` (required for feature; keep as Secret) |
 | `OUTAGE_HOUSE` | House number (e.g. `12А`) | Dynamic queue lookup & `/schedule` (required for feature; keep as Secret) |
 | `OUTAGE_MIRROR_URL` | Optional HTTPS fallback JSON mirror URL | Used only if YASNO schedule fetch fails |
+| `SCHEDULE_ALERTS_ENABLED` | Optional kill switch (`false`, `0`, `off` disables) | Overrides `/alerts` toggle to disable automatic schedule-change alerts |
 
 Generate a 32-byte random hex value for `DEVICE_TOKEN` or `TELEGRAM_WEBHOOK_SECRET`:
 
@@ -101,13 +105,16 @@ pnpm exec wrangler secret put TELEGRAM_WEBHOOK_SECRET
 | --- | --- |
 | Project name | `home-power-monitor` (must match `wrangler.jsonc`) |
 | Build command | *(blank)* |
-| Deploy command | `pnpm run deploy` |
+| Deploy command | `pnpm run deploy && pnpm run sync:telegram` |
+| Build variables and secrets | Add `TELEGRAM_BOT_TOKEN` as an encrypted build secret (build commands cannot read runtime secrets) |
 | Enable Preview builds | OFF |
 | Protect with Cloudflare Access | OFF (device authenticates via bearer token) |
 
-### Register Telegram webhook and command menu
+When `pnpm run sync:telegram` runs after `wrangler deploy`, it pushes `BOT_COMMANDS` from `src/commands.ts` to Telegram's `setMyCommands`. If Telegram rejects the call (or `TELEGRAM_BOT_TOKEN` is missing), the script exits non-zero so the deploy fails visibly.
 
-Run after deploying and setting `TELEGRAM_WEBHOOK_SECRET`:
+### Register Telegram webhook (one-time)
+
+Run once after deploying and setting `TELEGRAM_WEBHOOK_SECRET` (command menu syncing is handled automatically on every deploy by `pnpm run sync:telegram`):
 
 ```powershell
 $tokenSecure = Read-Host "TELEGRAM_BOT_TOKEN" -AsSecureString
@@ -123,18 +130,6 @@ try {
     allowed_updates = @("message", "my_chat_member", "callback_query")
   } | ConvertTo-Json
   Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setWebhook" -ContentType "application/json; charset=utf-8" -Body $webhook
-  $commands = @{
-    commands = @(
-      @{ command = "status"; description = "Чи є зараз світло" },
-      @{ command = "schedule"; description = "Графік відключень" },
-      @{ command = "uptime"; description = "Скільки триває поточний стан" },
-      @{ command = "last"; description = "Останнє відключення" },
-      @{ command = "info"; description = "Налаштування бота" },
-      @{ command = "help"; description = "Список команд" },
-      @{ command = "start"; description = "Про бота" }
-    )
-  } | ConvertTo-Json -Depth 4
-  Invoke-RestMethod -Method Post -Uri "https://api.telegram.org/bot$token/setMyCommands" -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($commands))
 } finally {
   [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($tBstr)
   [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($sBstr)
@@ -142,7 +137,7 @@ try {
 }
 ```
 
-Both calls should return `ok: True`.
+The call should return `ok: True`. To sync commands manually from a shell, pass `TELEGRAM_BOT_TOKEN` and run `pnpm run sync:telegram`.
 
 ## HTTP contract
 
@@ -161,12 +156,14 @@ All messages are in Ukrainian with `Europe/Kyiv` timestamps.
 - **First heartbeat**: sends one startup message (`🟢 Світло є` / `Монітор запущено · DD.MM HH:MM`). Send heartbeats every 60 s.
 - **After 3 minutes of silence**: sends one outage alert (`🔴 Світла немає` / `Останній сигнал: DD.MM HH:MM`). Power, Wi-Fi, DNS, TLS, and internet failures all produce the same gap.
 - **Recovery heartbeat**: sends `🟢 Світло з'явилося` with the outage duration and timestamp, and updates `lastOutage`.
+- **Schedule changes (`*/15 * * * *`)**: checks YASNO every 15 minutes and sends one combined Ukrainian alert when today/tomorrow schedules appear, change, enter/leave emergency mode, are cancelled, or change queue. Initial today baseline (except emergency), `WaitingForSchedule`, `updatedOn`-only bumps, and mirror fallback fetches do not alert. Failed deliveries keep the previous cache so the next tick retries. Disable anytime via `/alerts off` (or the inline button) or `SCHEDULE_ALERTS_ENABLED=false`.
 - **Retries & backlog**: failed Telegram deliveries retry after at least 60 s (respecting `retry_after`). A lost acknowledgement can duplicate a message. Backlog overflow keeps the newest 64 messages and logs an error.
 
 | Command | Output |
 | --- | --- |
 | `/status` | Current state, last heartbeat age, queued alert count (if non-zero) |
 | `/schedule` | Daily outage schedule with `Вчора / Сьогодні / Завтра` buttons (or `/schedule вчора` / `/schedule завтра`) |
+| `/alerts` | Toggle automatic schedule-change alerts (`on`/`off`, `увімк`/`вимк`, or inline button) |
 | `/uptime` | Duration of current online/offline state |
 | `/last` | Last recorded outage interval and duration |
 | `/info` | Monitor settings, Kyiv time, and queue size (only when non-zero) |

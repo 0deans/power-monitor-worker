@@ -1,7 +1,15 @@
 import { formatDuration, localRange, localTime, type Snapshot } from "./status.ts";
 import type { ScheduleOffset } from "./outage.ts";
 
-export type BotCommand = "start" | "status" | "uptime" | "last" | "schedule" | "info" | "help";
+export type BotCommand =
+  | "start"
+  | "status"
+  | "uptime"
+  | "last"
+  | "schedule"
+  | "alerts"
+  | "info"
+  | "help";
 
 export interface BotCommandInfo {
   command: BotCommand;
@@ -11,6 +19,7 @@ export interface BotCommandInfo {
 export const BOT_COMMANDS: readonly BotCommandInfo[] = [
   { command: "status", description: "Чи є зараз світло" },
   { command: "schedule", description: "Графік відключень" },
+  { command: "alerts", description: "Сповіщення про зміни графіків" },
   { command: "uptime", description: "Скільки триває поточний стан" },
   { command: "last", description: "Останнє відключення" },
   { command: "info", description: "Налаштування бота" },
@@ -24,15 +33,26 @@ export interface CommandEvent {
   chatId: string;
   messageId: number;
   scheduleOffset?: ScheduleOffset;
+  alertsToggle?: boolean;
 }
 
-export interface CallbackEvent {
-  kind: "callback";
+export interface ScheduleCallbackEvent {
+  kind: "schedule_callback";
   chatId: string;
   messageId: number;
   callbackQueryId: string;
   scheduleOffset: ScheduleOffset;
 }
+
+export interface AlertsCallbackEvent {
+  kind: "alerts_callback";
+  chatId: string;
+  messageId: number;
+  callbackQueryId: string;
+  enabled: boolean;
+}
+
+export type CallbackEvent = ScheduleCallbackEvent | AlertsCallbackEvent;
 
 export interface AddedToChatEvent {
   kind: "added_to_chat";
@@ -44,6 +64,7 @@ export type TelegramEvent = CommandEvent | CallbackEvent | AddedToChatEvent;
 export interface HomeStatusView {
   snapshot: Snapshot | undefined;
   queueLength: number;
+  scheduleAlertsEnabled?: boolean;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => {
@@ -80,9 +101,35 @@ const parseScheduleOffsetArg = (rawArg: string | undefined): ScheduleOffset => {
   return 0;
 };
 
+const parseAlertsToggleArg = (rawArg: string | undefined): boolean | undefined => {
+  if (!rawArg) {
+    return undefined;
+  }
+  const normalized = rawArg.trim().toLowerCase();
+  if (
+    normalized === "on" ||
+    normalized === "1" ||
+    normalized === "увімк" ||
+    normalized === "увімкнути" ||
+    normalized === "вкл"
+  ) {
+    return true;
+  }
+  if (
+    normalized === "off" ||
+    normalized === "0" ||
+    normalized === "вимк" ||
+    normalized === "вимкнути" ||
+    normalized === "викл"
+  ) {
+    return false;
+  }
+  return undefined;
+};
+
 const parseBotCommand = (
   text: string,
-): { command: BotCommand; scheduleOffset?: ScheduleOffset } | undefined => {
+): { command: BotCommand; scheduleOffset?: ScheduleOffset; alertsToggle?: boolean } | undefined => {
   const match = /^\/([a-z]+)(?:@[a-zA-Z0-9_]+)?(?:\s+(\S+))?/.exec(text.trim());
   if (!match) {
     return undefined;
@@ -100,6 +147,13 @@ const parseBotCommand = (
     }
     case "schedule": {
       return { command: "schedule", scheduleOffset: parseScheduleOffsetArg(arg) };
+    }
+    case "alerts": {
+      const alertsToggle = parseAlertsToggleArg(arg);
+      if (alertsToggle !== undefined) {
+        return { command: "alerts", alertsToggle };
+      }
+      return { command: "alerts" };
     }
     default: {
       return undefined;
@@ -133,10 +187,19 @@ const parseMessageEvent = (message: unknown): CommandEvent | undefined => {
       scheduleOffset: parsed.scheduleOffset,
     };
   }
+  if (parsed.alertsToggle !== undefined) {
+    return {
+      kind: "command",
+      command: parsed.command,
+      chatId,
+      messageId,
+      alertsToggle: parsed.alertsToggle,
+    };
+  }
   return { kind: "command", command: parsed.command, chatId, messageId };
 };
 
-const parseCallbackData = (data: string): ScheduleOffset | undefined => {
+const parseScheduleCallbackData = (data: string): ScheduleOffset | undefined => {
   switch (data) {
     case "schedule:-1": {
       return -1;
@@ -163,24 +226,31 @@ const parseCallbackEvent = (callback: unknown): CallbackEvent | undefined => {
   if (typeof id !== "string" || typeof data !== "string" || !isRecord(message)) {
     return undefined;
   }
-  const scheduleOffset = parseCallbackData(data);
   const chatId = readChatId(message["chat"]);
   const messageId = message["message_id"];
-  if (
-    scheduleOffset === undefined ||
-    !chatId ||
-    typeof messageId !== "number" ||
-    !Number.isSafeInteger(messageId)
-  ) {
+  if (!chatId || typeof messageId !== "number" || !Number.isSafeInteger(messageId)) {
     return undefined;
   }
-  return {
-    kind: "callback",
-    chatId,
-    messageId,
-    callbackQueryId: id,
-    scheduleOffset,
-  };
+  const scheduleOffset = parseScheduleCallbackData(data);
+  if (scheduleOffset !== undefined) {
+    return {
+      kind: "schedule_callback",
+      chatId,
+      messageId,
+      callbackQueryId: id,
+      scheduleOffset,
+    };
+  }
+  if (data === "alerts:on" || data === "alerts:off") {
+    return {
+      kind: "alerts_callback",
+      chatId,
+      messageId,
+      callbackQueryId: id,
+      enabled: data === "alerts:on",
+    };
+  }
+  return undefined;
 };
 
 const parseAddedToChatEvent = (update: unknown): AddedToChatEvent | undefined => {
@@ -315,6 +385,10 @@ const formatInfoMessage = (view: HomeStatusView, now: number): string => {
     "Інтервал: 60 с · поріг: 3 хв",
     `Час: ${localTime(now)} (Київ)`,
   ];
+  if (view.scheduleAlertsEnabled !== undefined) {
+    const alertsText = view.scheduleAlertsEnabled ? "увімкнено" : "вимкнено";
+    lines.push(`Зміни графіків: ${alertsText}`);
+  }
   if (view.queueLength > 0) {
     lines.push(`У черзі: ${view.queueLength}/64`);
   }
@@ -322,7 +396,7 @@ const formatInfoMessage = (view: HomeStatusView, now: number): string => {
 };
 
 export const formatCommandReply = (
-  command: Exclude<BotCommand, "schedule">,
+  command: Exclude<BotCommand, "schedule" | "alerts">,
   view: HomeStatusView,
   now: number,
 ): string => {

@@ -61,9 +61,17 @@ interface AddressOption {
   value: string;
 }
 
-interface FetchedSchedules {
+export interface FetchedSchedules {
   updatedOn: string | undefined;
   days: DaySchedule[];
+}
+
+export type ScheduleSource = "yasno" | "mirror" | "cache";
+
+export interface RefreshOutageResult {
+  cache: OutageCache;
+  source: ScheduleSource;
+  updated: boolean;
 }
 
 const YASNO_BASE = "https://app.yasno.ua/api/blackout-service/public/shutdowns";
@@ -540,18 +548,18 @@ const isScheduleStale = (cache: OutageCache, nowMs: number): boolean => {
   return nowMs - cache.fetchedAt >= SCHEDULE_TTL_MS;
 };
 
-export const refreshOutageCache = async (
+export const refreshOutageCacheDetailed = async (
   config: OutageConfig,
   previous: OutageCache | undefined,
   nowMs: number,
   fetchImpl: typeof fetch = fetch,
-): Promise<OutageCache> => {
+): Promise<RefreshOutageResult> => {
   let cache: OutageCache = previous ?? { days: {} };
   let address = cache.address;
   const needAddress = isAddressStale(cache, nowMs);
   const needSchedule = needAddress || isScheduleStale(cache, nowMs);
   if (!needSchedule && address) {
-    return cache;
+    return { cache, source: "cache", updated: false };
   }
 
   if (needAddress || !address) {
@@ -581,7 +589,11 @@ export const refreshOutageCache = async (
       parsed = parseYasnoPlannedOutages(payload, address.groupKey);
     }
     if (parsed) {
-      return applyFetchedDays(cache, address, parsed, nowMs);
+      return {
+        cache: applyFetchedDays(cache, address, parsed, nowMs),
+        source: "yasno",
+        updated: true,
+      };
     }
   } catch {
     console.error("YASNO schedule fetch failed");
@@ -592,14 +604,28 @@ export const refreshOutageCache = async (
       const mirrorPayload = await fetchJson(config.mirrorUrl, fetchImpl);
       const parsedMirror = parseMirrorSchedules(mirrorPayload, address.groupKey);
       if (parsedMirror) {
-        return applyFetchedDays(cache, address, parsedMirror, nowMs);
+        return {
+          cache: applyFetchedDays(cache, address, parsedMirror, nowMs),
+          source: "mirror",
+          updated: true,
+        };
       }
     } catch {
       console.error("Fallback outage mirror fetch failed");
     }
   }
 
-  return cache;
+  return { cache, source: "cache", updated: false };
+};
+
+export const refreshOutageCache = async (
+  config: OutageConfig,
+  previous: OutageCache | undefined,
+  nowMs: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<OutageCache> => {
+  const result = await refreshOutageCacheDetailed(config, previous, nowMs, fetchImpl);
+  return result.cache;
 };
 
 const formatSlotPair = (slot: OutageSlot): string => {
