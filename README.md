@@ -4,13 +4,14 @@ Cloudflare Worker (strict TypeScript 7, SQLite-backed Durable Object) that track
 
 ## Architecture
 
-- `src/worker.ts` — HTTP routing (`/heartbeat`, `/telegram`), cron handler (`scheduled`), constant-time secret verification, Durable Object `Home` (storage + alarm scheduling + outage cache + alert preferences)
-- `src/status.ts` — state transitions, compact `Europe/Kyiv` formatting, duration formatting, Ukrainian alert text
-- `src/outage.ts` — dynamic YASNO address→queue lookup, schedule fetch/cache (optional HTTPS mirror fallback), outage/recovery matching, `/schedule` rendering
-- `src/schedule-alerts.ts` — schedule diffing, Ukrainian change alert formatting, `/alerts` toggle keyboard and status text, env kill switch
-- `src/commands.ts` — Telegram update parser (type guards, inline button callbacks), welcome message, Ukrainian command replies
-- `src/telegram.ts` — `sendMessage`, `editMessageText`, `answerCallbackQuery` transport (8 s timeout) and rate-limit retry backoff
-- `scripts/sync-telegram.ts` — deploy-time `setMyCommands` sync reading `BOT_COMMANDS` directly from `src/commands.ts`
+- `src/index.ts` — HTTP routing (`/heartbeat`, `/telegram`), cron handler (`scheduled`), and Durable Object export
+- `src/config/env.ts` — Valibot schemas for env/secrets, constant-time secret verification, `OutageConfig`, and kill switch
+- `src/shared/time.ts` — `Europe/Kyiv` formatting and date-key math via `date-fns` and `@date-fns/tz`
+- `src/monitor/` — pure heartbeat state machine (`state.ts`) and Ukrainian transition alert text (`messages.ts`)
+- `src/outages/` — Valibot schemas (`schemas.ts`), shared HTTP client (`http.ts`), address→queue lookup (`address.ts`), YASNO/mirror parsers (`parsers.ts`), TTL cache (`cache.ts`), schedule matcher (`matcher.ts`), diffing (`diff.ts`), and Ukrainian messages (`messages.ts`)
+- `src/bot/` — shared `BOT_COMMANDS` (`commands.ts`), argument parsers (`args.ts`), `@grammyjs/parse-mode` formatting helpers (`format.ts`), grammY bot (`bot.ts`), inline keyboards (`keyboards.ts`), command replies (`messages.ts`), and API sender with `GrammyError` backoff (`sender.ts`)
+- `src/storage/` — validated SQLite record readers and `getMe` cache (`records.ts`), Durable Object `Home` coordinator (`home-do.ts`)
+- `scripts/sync-telegram.ts` — deploy-time `setMyCommands` sync using grammY `Api` and `BOT_COMMANDS`
 
 ## Development
 
@@ -26,7 +27,7 @@ pnpm run check
 | `pnpm run typecheck` | TypeScript 7 check for `src/`, `test/`, and `scripts/` |
 | `pnpm run lint` | Type-aware Oxlint with warnings denied |
 | `pnpm run format` | Format `src/`, `test/`, and `scripts/` with Oxfmt |
-| `pnpm test` | Unit tests + Miniflare integration test (no live secrets or device) |
+| `pnpm test` | Vitest unit tests + Miniflare integration test (no live secrets or device) |
 | `pnpm run bundle` | `wrangler deploy --dry-run` |
 | `pnpm run sync:telegram` | Register `BOT_COMMANDS` via Telegram `setMyCommands` (requires `TELEGRAM_BOT_TOKEN` in env) |
 | `pnpm run check` | Runs typecheck, lint, format check, tests, and bundle |
@@ -110,7 +111,7 @@ pnpm exec wrangler secret put TELEGRAM_WEBHOOK_SECRET
 | Enable Preview builds | OFF |
 | Protect with Cloudflare Access | OFF (device authenticates via bearer token) |
 
-When `pnpm run sync:telegram` runs after `wrangler deploy`, it pushes `BOT_COMMANDS` from `src/commands.ts` to Telegram's `setMyCommands`. If Telegram rejects the call (or `TELEGRAM_BOT_TOKEN` is missing), the script exits non-zero so the deploy fails visibly.
+When `pnpm run sync:telegram` runs after `wrangler deploy`, it pushes `BOT_COMMANDS` from `src/bot/commands.ts` to Telegram's `setMyCommands`. If Telegram rejects the call (or `TELEGRAM_BOT_TOKEN` is missing), the script exits non-zero so the deploy fails visibly.
 
 ### Register Telegram webhook (one-time)
 
