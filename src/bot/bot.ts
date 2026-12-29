@@ -1,12 +1,26 @@
 import { Bot, type Context, type InlineKeyboard } from "grammy/web";
+import type { QuietHoursConfig, QuietScope } from "../config/quiet-hours.ts";
 import type { ScheduleOffset } from "../outages/schemas.ts";
-import { parseAlertsToggleArg, parseCallbackOffset, parseScheduleOffsetArg } from "./args.ts";
+import {
+  parseAlertsToggleArg,
+  parseCallbackOffset,
+  parseQuietHoursArg,
+  parseQuietPresetCallback,
+  parseQuietScopeCallback,
+  parseScheduleOffsetArg,
+} from "./args.ts";
 import { toPayload, type FormattedEntity, type MessagePayload } from "./format.ts";
-import { alertsKeyboard, scheduleKeyboard } from "./keyboards.ts";
+import {
+  alertsKeyboard,
+  quietOverviewKeyboard,
+  quietScopeKeyboard,
+  scheduleKeyboard,
+} from "./keyboards.ts";
 import {
   formatHelpMessage,
   formatInfoMessage,
   formatLastMessage,
+  formatQuietHoursInvalidMessage,
   formatStatusMessage,
   formatUptimeMessage,
   welcomeMessage,
@@ -24,11 +38,30 @@ export interface AlertsView {
   toggleEnabled?: boolean;
 }
 
+export interface QuietOverviewView {
+  message: MessagePayload;
+}
+
+export interface QuietScopeView {
+  message: MessagePayload;
+  scope: QuietScope;
+  config: QuietHoursConfig;
+}
+
+export interface QuietHoursPatch {
+  enabled?: boolean;
+  startMinutes?: number;
+  endMinutes?: number;
+}
+
 export interface HomeBotActions {
   status(): Promise<HomeStatusView>;
   getSchedule(offset: ScheduleOffset): Promise<ScheduleView | undefined>;
   getAlertsStatus(): Promise<AlertsView>;
   setScheduleAlerts(enabled: boolean): Promise<AlertsView>;
+  getQuietOverview(): Promise<QuietOverviewView>;
+  getQuietHours(scope: QuietScope): Promise<QuietScopeView>;
+  setQuietHours(scope: QuietScope, patch: QuietHoursPatch): Promise<QuietScopeView>;
 }
 
 export interface CreateBotOptions {
@@ -162,6 +195,41 @@ export const createBot = ({ token, allowedChatId, botInfo, home }: CreateBotOpti
     await replyToMessage(ctx, response.message, keyboard);
   });
 
+  bot.command("quiet", async (ctx) => {
+    const parsed = parseQuietHoursArg(ctx.match);
+
+    if (!parsed) {
+      const overview = await home.getQuietOverview();
+      await replyToMessage(ctx, overview.message, quietOverviewKeyboard());
+      return;
+    }
+
+    if (parsed.kind === "invalid") {
+      await replyToMessage(ctx, toPayload(formatQuietHoursInvalidMessage()));
+      return;
+    }
+
+    let response: QuietScopeView;
+
+    if (parsed.kind === "open") {
+      response = await home.getQuietHours(parsed.scope);
+    } else if (parsed.kind === "toggle") {
+      response = await home.setQuietHours(parsed.scope, { enabled: parsed.enabled });
+    } else {
+      response = await home.setQuietHours(parsed.scope, {
+        enabled: true,
+        startMinutes: parsed.startMinutes,
+        endMinutes: parsed.endMinutes,
+      });
+    }
+
+    await replyToMessage(
+      ctx,
+      response.message,
+      quietScopeKeyboard(response.scope, response.config),
+    );
+  });
+
   bot.callbackQuery(/^schedule:(-1|0|1)$/, async (ctx) => {
     await ctx.answerCallbackQuery();
 
@@ -191,6 +259,63 @@ export const createBot = ({ token, allowedChatId, botInfo, home }: CreateBotOpti
       updated.toggleEnabled !== undefined ? alertsKeyboard(updated.toggleEnabled) : undefined;
 
     await editPanel(ctx, updated.message, keyboard, "Failed to update alerts message");
+  });
+
+  bot.callbackQuery("quiet:overview", async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    const overview = await home.getQuietOverview();
+    await editPanel(
+      ctx,
+      overview.message,
+      quietOverviewKeyboard(),
+      "Failed to update quiet overview",
+    );
+  });
+
+  bot.callbackQuery(/^quiet:(schedule|power):(open|on|off)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    const scope = parseQuietScopeCallback(ctx.match[1]);
+    const action = ctx.match[2];
+    if (!scope || !action) {
+      return;
+    }
+
+    const updated =
+      action === "open"
+        ? await home.getQuietHours(scope)
+        : await home.setQuietHours(scope, { enabled: action === "on" });
+
+    await editPanel(
+      ctx,
+      updated.message,
+      quietScopeKeyboard(updated.scope, updated.config),
+      "Failed to update quiet hours message",
+    );
+  });
+
+  bot.callbackQuery(/^quiet:(schedule|power):set:(\d+)-(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery();
+
+    const scope = parseQuietScopeCallback(ctx.match[1]);
+    const range = parseQuietPresetCallback(ctx.match[2], ctx.match[3]);
+    if (!scope || !range) {
+      return;
+    }
+
+    const updated = await home.setQuietHours(scope, {
+      enabled: true,
+      startMinutes: range.startMinutes,
+      endMinutes: range.endMinutes,
+    });
+
+    await editPanel(
+      ctx,
+      updated.message,
+      quietScopeKeyboard(updated.scope, updated.config),
+      "Failed to update quiet hours message",
+    );
   });
 
   bot.on("my_chat_member", async (ctx) => {

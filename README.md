@@ -5,7 +5,7 @@ Cloudflare Worker (strict TypeScript 7, SQLite-backed Durable Object) that track
 ## Architecture
 
 - `src/index.ts` — HTTP routing (`/heartbeat`, `/telegram`), cron handler (`scheduled`), and Durable Object export
-- `src/config/env.ts` — Valibot schemas for env/secrets, constant-time secret verification, `OutageConfig`, and kill switch
+- `src/config/` — Valibot schemas for env/secrets (`env.ts`) and Kyiv quiet-hours helpers (`quiet-hours.ts`)
 - `src/shared/time.ts` — `Europe/Kyiv` formatting and date-key math via `date-fns` and `@date-fns/tz`
 - `src/monitor/` — pure heartbeat state machine (`state.ts`) and Ukrainian transition alert text (`messages.ts`)
 - `src/outages/` — Valibot schemas (`schemas.ts`), shared HTTP client (`http.ts`), address→queue lookup (`address.ts`), YASNO/mirror parsers (`parsers.ts`), TTL cache (`cache.ts`), schedule matcher (`matcher.ts`), diffing (`diff.ts`), and Ukrainian messages (`messages.ts`)
@@ -157,7 +157,8 @@ All messages are in Ukrainian with `Europe/Kyiv` timestamps.
 - **First heartbeat**: sends one startup message (`🟢 Світло є` / `Монітор запущено · DD.MM HH:MM`). Send heartbeats every 60 s.
 - **After 3 minutes of silence**: sends one outage alert (`🔴 Світла немає` / `Останній сигнал: DD.MM HH:MM`). Power, Wi-Fi, DNS, TLS, and internet failures all produce the same gap.
 - **Recovery heartbeat**: sends `🟢 Світло з'явилося` with the outage duration and timestamp, and updates `lastOutage`.
-- **Schedule changes (`*/15 * * * *`)**: checks YASNO every 15 minutes and sends one combined Ukrainian alert when today/tomorrow schedules appear, change, enter/leave emergency mode, are cancelled, or change queue. Initial today baseline (except emergency), `WaitingForSchedule`, `updatedOn`-only bumps, and mirror fallback fetches do not alert. Failed deliveries keep the previous cache so the next tick retries. Disable anytime via `/alerts off` (or the inline button) or `SCHEDULE_ALERTS_ENABLED=false`.
+- **Schedule changes (`*/15 * * * *`)**: checks YASNO every 15 minutes and sends one combined Ukrainian alert when today/tomorrow schedules appear, change, enter/leave emergency mode, are cancelled, or change queue. Initial today baseline (except emergency), `WaitingForSchedule`, empty `ScheduleApplies` placeholders, `updatedOn`-only bumps, and mirror fallback fetches do not alert. During **schedule quiet hours** (default `22:00 → 06:00` Kyiv time, independent of power alerts), changes are deferred and sent once when quiet hours end while `/schedule` stays live. Disable anytime via `/alerts off` (or the inline button) or `SCHEDULE_ALERTS_ENABLED=false`.
+- **Power alert quiet hours**: independent from schedule quiet hours and **disabled by default** (no restrictions). When enabled via `/quiet power`, power outage/recovery/startup alerts still deliver immediately with `disable_notification: true` (silent).
 - **Retries & backlog**: failed Telegram deliveries retry after at least 60 s (respecting `retry_after`). A lost acknowledgement can duplicate a message. Backlog overflow keeps the newest 64 messages and logs an error.
 
 | Command | Output |
@@ -165,6 +166,7 @@ All messages are in Ukrainian with `Europe/Kyiv` timestamps.
 | `/status` | Current state, last heartbeat age, queued alert count (if non-zero) |
 | `/schedule` | Daily outage schedule with `Вчора / Сьогодні / Завтра` buttons (or `/schedule вчора` / `/schedule завтра`) |
 | `/alerts` | Toggle automatic schedule-change alerts (`on`/`off`, `увімк`/`вимк`, or inline button) |
+| `/quiet` | Configure independent quiet hours for `schedule` (default `22:00 → 06:00`, deferred) and `power` (default off, silent). Examples: `/quiet schedule 23:00-07:00`, `/quiet schedule off`, `/quiet power 22:00-06:00`, `/quiet power off` |
 | `/uptime` | Duration of current online/offline state |
 | `/last` | Last recorded outage interval and duration |
 | `/info` | Monitor settings, Kyiv time, and queue size (only when non-zero) |

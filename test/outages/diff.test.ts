@@ -93,6 +93,20 @@ describe("buildScheduleChangeMessage", () => {
         hadBaseline: false,
       }),
     ).toBeUndefined();
+
+    expect(
+      buildScheduleChangeMessage({
+        nowMs,
+        previousGroupKey: "7.1",
+        nextGroupKey: "7.1",
+        previousDays: { "2026-12-27": todayScheduled },
+        nextDays: {
+          "2026-12-27": todayScheduled,
+          "2026-12-28": { dateKey: "2026-12-28", status: "ScheduleApplies", slots: [] },
+        },
+        hadBaseline: true,
+      }),
+    ).toBeUndefined();
   });
 
   it("formats edits without strikethrough or blockquote entities", () => {

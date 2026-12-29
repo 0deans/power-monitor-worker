@@ -1,16 +1,34 @@
 import { GrammyError } from "grammy/web";
 import { describe, expect, it } from "vitest";
-import { parseAlertsToggleArg, parseScheduleOffsetArg } from "../../src/bot/args.ts";
-import { alertsKeyboard, scheduleKeyboard } from "../../src/bot/keyboards.ts";
+import {
+  parseAlertsToggleArg,
+  parseQuietHoursArg,
+  parseQuietPresetCallback,
+  parseQuietScopeCallback,
+  parseScheduleOffsetArg,
+} from "../../src/bot/args.ts";
+import {
+  alertsKeyboard,
+  quietOverviewKeyboard,
+  quietScopeKeyboard,
+  scheduleKeyboard,
+} from "../../src/bot/keyboards.ts";
 import {
   formatAlertsStatusMessage,
   formatHelpMessage,
   formatInfoMessage,
   formatLastMessage,
+  formatQuietHoursInvalidMessage,
+  formatQuietOverviewMessage,
+  formatQuietScopeMessage,
   formatStatusMessage,
   formatUptimeMessage,
   welcomeMessage,
 } from "../../src/bot/messages.ts";
+import {
+  DEFAULT_POWER_QUIET_HOURS,
+  DEFAULT_SCHEDULE_QUIET_HOURS,
+} from "../../src/config/quiet-hours.ts";
 import { isMessageNotModifiedError, retryDelayFromError } from "../../src/bot/sender.ts";
 
 describe("bot argument parsers and keyboards", () => {
@@ -27,6 +45,55 @@ describe("bot argument parsers and keyboards", () => {
     expect(parseAlertsToggleArg("увімк")).toBe(true);
     expect(parseAlertsToggleArg("off")).toBe(false);
     expect(parseAlertsToggleArg("вимк")).toBe(false);
+
+    expect(parseQuietHoursArg("")).toBeUndefined();
+    expect(parseQuietHoursArg("schedule")).toEqual({ kind: "open", scope: "schedule" });
+    expect(parseQuietHoursArg("графіки")).toEqual({ kind: "open", scope: "schedule" });
+    expect(parseQuietHoursArg("power")).toEqual({ kind: "open", scope: "power" });
+    expect(parseQuietHoursArg("світло")).toEqual({ kind: "open", scope: "power" });
+    expect(parseQuietHoursArg("schedule off")).toEqual({
+      kind: "toggle",
+      scope: "schedule",
+      enabled: false,
+    });
+    expect(parseQuietHoursArg("power увімк")).toEqual({
+      kind: "toggle",
+      scope: "power",
+      enabled: true,
+    });
+    expect(parseQuietHoursArg("schedule 23:00-07:00")).toEqual({
+      kind: "range",
+      scope: "schedule",
+      startMinutes: 23 * 60,
+      endMinutes: 7 * 60,
+    });
+    expect(parseQuietHoursArg("power 22 6")).toEqual({
+      kind: "range",
+      scope: "power",
+      startMinutes: 22 * 60,
+      endMinutes: 6 * 60,
+    });
+    expect(parseQuietHoursArg("світло 22:30–06:15")).toEqual({
+      kind: "range",
+      scope: "power",
+      startMinutes: 22 * 60 + 30,
+      endMinutes: 6 * 60 + 15,
+    });
+    expect(parseQuietHoursArg("22:00-06:00")).toEqual({ kind: "invalid" });
+    expect(parseQuietHoursArg("power 22:00-22:00")).toEqual({ kind: "invalid" });
+    expect(parseQuietHoursArg("schedule 25:00-07:00")).toEqual({ kind: "invalid" });
+    expect(parseQuietHoursArg("abc")).toEqual({ kind: "invalid" });
+
+    expect(parseQuietScopeCallback("schedule")).toBe("schedule");
+    expect(parseQuietScopeCallback("power")).toBe("power");
+    expect(parseQuietScopeCallback("other")).toBeUndefined();
+
+    expect(parseQuietPresetCallback("1320", "360")).toEqual({
+      startMinutes: 1320,
+      endMinutes: 360,
+    });
+    expect(parseQuietPresetCallback("600", "600")).toBeUndefined();
+    expect(parseQuietPresetCallback("1440", "60")).toBeUndefined();
   });
 
   it("builds styled schedule and alerts inline keyboards", () => {
@@ -48,6 +115,29 @@ describe("bot argument parsers and keyboards", () => {
     expect(alertsKeyboard(false).inline_keyboard[0]?.[0]).toEqual({
       text: "🔔 Увімкнути",
       callback_data: "alerts:on",
+      style: "success",
+    });
+
+    expect(quietOverviewKeyboard().inline_keyboard[0]).toEqual([
+      { text: "📅 Графіки", callback_data: "quiet:schedule:open" },
+      { text: "🟢 Світло", callback_data: "quiet:power:open" },
+    ]);
+
+    const scheduleKb = quietScopeKeyboard("schedule", DEFAULT_SCHEDULE_QUIET_HOURS);
+    expect(scheduleKb.inline_keyboard[0]?.[0]).toEqual({
+      text: "22:00–06:00",
+      callback_data: "quiet:schedule:set:1320-360",
+      style: "primary",
+    });
+    expect(scheduleKb.inline_keyboard[1]).toEqual([
+      { text: "🔕 Вимкнути", callback_data: "quiet:schedule:off", style: "danger" },
+      { text: "‹ Назад", callback_data: "quiet:overview" },
+    ]);
+
+    const powerKb = quietScopeKeyboard("power", DEFAULT_POWER_QUIET_HOURS);
+    expect(powerKb.inline_keyboard[1]?.[0]).toEqual({
+      text: "🌙 Увімкнути",
+      callback_data: "quiet:power:on",
       style: "success",
     });
   });
@@ -119,6 +209,20 @@ describe("bot messages", () => {
     );
     expect(formatAlertsStatusMessage(false, true, false).text).toBe(
       "🔕 Сповіщення про зміни графіків: вимкнено\nКоманда /schedule працює як завжди.",
+    );
+    expect(
+      formatQuietOverviewMessage(DEFAULT_SCHEDULE_QUIET_HOURS, DEFAULT_POWER_QUIET_HOURS).text,
+    ).toBe(
+      "🌙 Режим тиші\nГрафіки: 22:00 → 06:00 (відкладаються)\nСвітло: вимкнено (без звуку)\nКожен режим налаштовується окремо.",
+    );
+    expect(formatQuietScopeMessage("schedule", DEFAULT_SCHEDULE_QUIET_HOURS).text).toBe(
+      "🌙 Тиха ніч · графіки: 22:00 → 06:00\nЗміни графіків у цей час відкладаються до ранку.\nСвій інтервал: /quiet schedule 23:00-07:00",
+    );
+    expect(formatQuietScopeMessage("power", DEFAULT_POWER_QUIET_HOURS).text).toBe(
+      "🔔 Тиха ніч · світло: вимкнено\nОстанній інтервал: 22:00 → 06:00\nСвій інтервал: /quiet power 23:00-07:00",
+    );
+    expect(formatQuietHoursInvalidMessage().text).toBe(
+      "ℹ️ Невірний формат команди.\nПриклад: /quiet schedule 22:00-06:00 або /quiet power 23:00-07:00\nУвімк/вимк: /quiet schedule off · /quiet power on",
     );
   });
 });

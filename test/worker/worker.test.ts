@@ -1,7 +1,7 @@
 import { build } from "esbuild";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { describe, expect, it } from "vitest";
-import { kyivDateKey, shiftDateKey } from "../../src/shared/time.ts";
+import { kyivDateKey, readKyivClock, shiftDateKey } from "../../src/shared/time.ts";
 
 const DEVICE_TOKEN = "a".repeat(64);
 const WEBHOOK_SECRET = "w".repeat(32);
@@ -40,6 +40,7 @@ interface SentPayload {
   chat_id: string | number;
   text: string;
   entities?: unknown[];
+  disable_notification?: boolean;
   reply_parameters?: { message_id: number };
   reply_markup?: unknown;
 }
@@ -321,6 +322,44 @@ describe("worker integration", () => {
         /🔔 Сповіщення про зміни графіків: увімкнено/,
       );
 
+      expect((await postTelegram(makeCommandUpdate(84, -123, "/quiet", 6))).status).toBe(200);
+      expect(isSentPayload(deliveries[11]?.body) && deliveries[11].body.text).toMatch(
+        /Графіки: 22:00 → 06:00[\s\S]*Світло: вимкнено/,
+      );
+
+      expect(
+        (await postTelegram(makeCommandUpdate(85, -123, "/quiet schedule 23:00-07:00", 6))).status,
+      ).toBe(200);
+      expect(isSentPayload(deliveries[12]?.body) && deliveries[12].body.text).toMatch(
+        /🌙 Тиха ніч · графіки: 23:00 → 07:00/,
+      );
+
+      expect(
+        (await postTelegram(makeCallbackUpdate("cb-quiet-off", 86, "quiet:schedule:off"))).status,
+      ).toBe(200);
+      expect(isSentPayload(deliveries[14]?.body) && deliveries[14].body.text).toMatch(
+        /🔔 Тиха ніч · графіки: вимкнено/,
+      );
+
+      expect(
+        (await postTelegram(makeCommandUpdate(87, -123, "/quiet power 21:00-08:00", 6))).status,
+      ).toBe(200);
+      expect(isSentPayload(deliveries[15]?.body) && deliveries[15].body.text).toMatch(
+        /🌙 Тиха ніч · світло: 21:00 → 08:00/,
+      );
+
+      expect(
+        (await postTelegram(makeCommandUpdate(88, -123, "/quiet 22:00-22:00", 6))).status,
+      ).toBe(200);
+      expect(isSentPayload(deliveries[16]?.body) && deliveries[16].body.text).toMatch(
+        /Невірний формат команди/,
+      );
+
+      expect((await postTelegram(makeCommandUpdate(89, -123, "/info", 5))).status).toBe(200);
+      expect(isSentPayload(deliveries[17]?.body) && deliveries[17].body.text).toMatch(
+        /Тиха ніч \(графіки\): вимкнено\nТиха ніч \(світло\): 21:00 → 08:00/,
+      );
+
       expect(getMeCalls).toBe(1);
     } finally {
       await runtime.dispose();
@@ -333,6 +372,10 @@ describe("worker integration", () => {
     const deliveries: { url: string; body: unknown }[] = [];
 
     const enabledRuntime = createTestRuntime(script, async (request) => {
+      if (request.url.endsWith("/getMe")) {
+        return Response.json({ ok: true, result: botInfo });
+      }
+
       const yasnoResponse = yasno(request.url);
       if (yasnoResponse) {
         return yasnoResponse;
@@ -344,6 +387,20 @@ describe("worker integration", () => {
     });
 
     try {
+      // Disable quiet hours so this test is deterministic at any hour of the day.
+      await enabledRuntime.dispatchFetch("https://local.test/telegram", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-telegram-bot-api-secret-token": WEBHOOK_SECRET,
+        },
+        body: JSON.stringify({
+          update_id: 1,
+          ...makeCommandUpdate(1, -123, "/quiet schedule off", 6),
+        }),
+      });
+      deliveries.length = 0;
+
       const worker = await enabledRuntime.getWorker("monitor");
       await worker.scheduled({ cron: "*/15 * * * *" });
 
@@ -409,6 +466,149 @@ describe("worker integration", () => {
       ).toBeFalsy();
     } finally {
       await disabledRuntime.dispose();
+    }
+  });
+
+  it("defers schedule alerts during quiet hours and flushes once quiet mode turns off", async () => {
+    const script = await bundleWorker();
+    const yasno = makeYasnoHandler("ScheduleApplies");
+    const deliveries: { url: string; body: unknown }[] = [];
+
+    const runtime = createTestRuntime(script, async (request) => {
+      if (request.url.endsWith("/getMe")) {
+        return Response.json({ ok: true, result: botInfo });
+      }
+
+      const yasnoResponse = yasno(request.url);
+      if (yasnoResponse) {
+        return yasnoResponse;
+      }
+
+      deliveries.push({ url: request.url, body: await request.json() });
+
+      return Response.json({ ok: true, result: true });
+    });
+
+    try {
+      const nowMinute = readKyivClock(Date.now()).minuteOfDay;
+      const startHour = Math.floor(((nowMinute + 1440 - 60) % 1440) / 60);
+      const endHour = Math.floor(((nowMinute + 120) % 1440) / 60);
+
+      const postCommand = async (id: number, text: string): Promise<void> => {
+        const commandLength = text.split(" ")[0]?.length ?? text.length;
+        const res = await runtime.dispatchFetch("https://local.test/telegram", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-telegram-bot-api-secret-token": WEBHOOK_SECRET,
+          },
+          body: JSON.stringify({
+            update_id: id,
+            ...makeCommandUpdate(id, -123, text, commandLength),
+          }),
+        });
+        expect(res.status).toBe(200);
+      };
+
+      await postCommand(1, `/quiet schedule ${startHour}:00-${endHour}:00`);
+      deliveries.length = 0;
+
+      const worker = await runtime.getWorker("monitor");
+      await worker.scheduled({ cron: "*/15 * * * *" });
+      expect(deliveries).toHaveLength(0);
+
+      await postCommand(2, "/schedule");
+      expect(deliveries).toHaveLength(1);
+      expect(isSentPayload(deliveries[0]?.body) && deliveries[0].body.text).toMatch(
+        /📅 Графік · .* · черга 7\.1/,
+      );
+
+      await postCommand(3, "/quiet schedule off");
+      deliveries.length = 0;
+
+      await worker.scheduled({ cron: "*/15 * * * *" });
+      expect(deliveries).toHaveLength(1);
+      expect(isSentPayload(deliveries[0]?.body) && deliveries[0].body.text).toMatch(
+        /📅 З'явився графік · завтра/,
+      );
+
+      await worker.scheduled({ cron: "*/15 * * * *" });
+      expect(deliveries).toHaveLength(1);
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  it("silences power alerts independently when power quiet mode is enabled", async () => {
+    const script = await bundleWorker();
+    const deliveries: { url: string; body: unknown }[] = [];
+    const delivered = Promise.withResolvers<void>();
+
+    const runtime = createTestRuntime(script, async (request) => {
+      if (request.url.endsWith("/getMe")) {
+        return Response.json({ ok: true, result: botInfo });
+      }
+
+      const body: unknown = await request.json();
+      deliveries.push({ url: request.url, body });
+
+      if (isSentPayload(body) && body.text.includes("Монітор запущено")) {
+        delivered.resolve();
+      }
+
+      return Response.json({ ok: true, result: true });
+    });
+
+    try {
+      const nowMinute = readKyivClock(Date.now()).minuteOfDay;
+      const startHour = Math.floor(((nowMinute + 1440 - 60) % 1440) / 60);
+      const endHour = Math.floor(((nowMinute + 120) % 1440) / 60);
+
+      const postCommand = async (id: number, text: string): Promise<void> => {
+        const commandLength = text.split(" ")[0]?.length ?? text.length;
+        const res = await runtime.dispatchFetch("https://local.test/telegram", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-telegram-bot-api-secret-token": WEBHOOK_SECRET,
+          },
+          body: JSON.stringify({
+            update_id: id,
+            ...makeCommandUpdate(id, -123, text, commandLength),
+          }),
+        });
+        expect(res.status).toBe(200);
+      };
+
+      await postCommand(1, `/quiet power ${startHour}:00-${endHour}:00`);
+      await postCommand(2, "/quiet");
+      expect(isSentPayload(deliveries[1]?.body) && deliveries[1].body.text).toMatch(
+        /Графіки: 22:00 → 06:00[\s\S]*Світло: \d{2}:00 → \d{2}:00/,
+      );
+
+      deliveries.length = 0;
+
+      const beat = await runtime.dispatchFetch("https://local.test/heartbeat", {
+        method: "POST",
+        headers: { authorization: "Bearer " + DEVICE_TOKEN },
+      });
+      expect(beat.status).toBe(204);
+
+      await Promise.race([
+        delivered.promise,
+        new Promise((_resolve, reject) => {
+          setTimeout(() => {
+            reject(new Error("No silent power notification"));
+          }, 8000).unref();
+        }),
+      ]);
+
+      expect(deliveries).toHaveLength(1);
+      expect(isSentPayload(deliveries[0]?.body) && deliveries[0].body.disable_notification).toBe(
+        true,
+      );
+    } finally {
+      await runtime.dispose();
     }
   });
 });

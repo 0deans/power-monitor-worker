@@ -1,6 +1,6 @@
 import { Api, GrammyError } from "grammy/web";
 import type { TelegramConfig } from "../config/env.ts";
-import type { MessagePayload } from "./format.ts";
+import type { FormattedEntity, MessagePayload } from "./format.ts";
 
 const MIN_RETRY_SECONDS = 60;
 const REQUEST_TIMEOUT_SECONDS = 8;
@@ -30,13 +30,28 @@ export const isMessageNotModifiedError = (error: unknown): boolean => {
   );
 };
 
+export interface SendAlertOptions {
+  disableNotification?: boolean;
+}
+
 export const sendAlert = async (
   settings: TelegramConfig,
   payload: MessagePayload,
+  sendOptions?: SendAlertOptions,
 ): Promise<number> => {
   const api = createTelegramApi(settings.TELEGRAM_BOT_TOKEN);
-  const options =
-    payload.entities && payload.entities.length > 0 ? { entities: payload.entities } : undefined;
+  const options: {
+    entities?: FormattedEntity[];
+    disable_notification?: boolean;
+  } = {};
+
+  if (payload.entities && payload.entities.length > 0) {
+    options.entities = payload.entities;
+  }
+
+  if (sendOptions?.disableNotification) {
+    options.disable_notification = true;
+  }
 
   try {
     await api.sendMessage(settings.TELEGRAM_CHAT_ID, payload.text, options);

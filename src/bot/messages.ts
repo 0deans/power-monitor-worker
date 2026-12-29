@@ -1,4 +1,9 @@
 import type { FormattedString } from "@grammyjs/parse-mode";
+import {
+  formatQuietWindow,
+  type QuietHoursConfig,
+  type QuietScope,
+} from "../config/quiet-hours.ts";
 import type { Snapshot } from "../monitor/state.ts";
 import { formatDuration, localRange, localTime } from "../shared/time.ts";
 import { BOT_COMMANDS } from "./commands.ts";
@@ -8,6 +13,8 @@ export interface HomeStatusView {
   snapshot: Snapshot | undefined;
   queueLength: number;
   scheduleAlertsEnabled?: boolean;
+  scheduleQuietHours?: QuietHoursConfig;
+  powerQuietHours?: QuietHoursConfig;
 }
 
 const commandListBlock = (): FormattedString => {
@@ -97,6 +104,10 @@ export const formatLastMessage = (view: HomeStatusView): FormattedString => {
   ]);
 };
 
+const formatQuietSummaryValue = (config: QuietHoursConfig): FormattedString => {
+  return config.enabled ? code(formatQuietWindow(config)) : bold("вимкнено");
+};
+
 export const formatInfoMessage = (view: HomeStatusView, now: number): FormattedString => {
   const snapshot = view.snapshot;
   let stateText = "⏳ очікування";
@@ -110,6 +121,14 @@ export const formatInfoMessage = (view: HomeStatusView, now: number): FormattedS
       ? fmt`Зміни графіків: ${bold(view.scheduleAlertsEnabled ? "увімкнено" : "вимкнено")}`
       : undefined;
 
+  const scheduleQuietLine = view.scheduleQuietHours
+    ? fmt`Тиха ніч (графіки): ${formatQuietSummaryValue(view.scheduleQuietHours)}`
+    : undefined;
+
+  const powerQuietLine = view.powerQuietHours
+    ? fmt`Тиха ніч (світло): ${formatQuietSummaryValue(view.powerQuietHours)}`
+    : undefined;
+
   const queueLine =
     view.queueLength > 0 ? fmt`У черзі: ${code(`${view.queueLength}/64`)}` : undefined;
 
@@ -119,6 +138,8 @@ export const formatInfoMessage = (view: HomeStatusView, now: number): FormattedS
     fmt`Інтервал: ${code("60 с")} · поріг: ${code("3 хв")}`,
     fmt`Час: ${code(localTime(now))} (Київ)`,
     alertsLine,
+    scheduleQuietLine,
+    powerQuietLine,
     queueLine,
   ]);
 };
@@ -149,5 +170,52 @@ export const formatAlertsStatusMessage = (
   return joinLines([
     fmt`🔕 ${bold("Сповіщення про зміни графіків:")} вимкнено`,
     italic("Команда /schedule працює як завжди."),
+  ]);
+};
+
+export const formatQuietOverviewMessage = (
+  schedule: QuietHoursConfig,
+  power: QuietHoursConfig,
+): FormattedString => {
+  return joinLines([
+    fmt`🌙 ${bold("Режим тиші")}`,
+    fmt`Графіки: ${formatQuietSummaryValue(schedule)} ${italic("(відкладаються)")}`,
+    fmt`Світло: ${formatQuietSummaryValue(power)} ${italic("(без звуку)")}`,
+    italic("Кожен режим налаштовується окремо."),
+  ]);
+};
+
+export const formatQuietScopeMessage = (
+  scope: QuietScope,
+  config: QuietHoursConfig,
+): FormattedString => {
+  const window = code(formatQuietWindow(config));
+  const title = scope === "schedule" ? "Тиха ніч · графіки" : "Тиха ніч · світло";
+  const behavior =
+    scope === "schedule"
+      ? "Зміни графіків у цей час відкладаються до ранку."
+      : "Сповіщення про світло у цей час надходять без звуку.";
+  const example = scope === "schedule" ? "/quiet schedule 23:00-07:00" : "/quiet power 23:00-07:00";
+
+  if (config.enabled) {
+    return joinLines([
+      fmt`🌙 ${bold(title)}: ${window}`,
+      italic(behavior),
+      fmt`Свій інтервал: ${code(example)}`,
+    ]);
+  }
+
+  return joinLines([
+    fmt`🔔 ${bold(title)}: вимкнено`,
+    fmt`Останній інтервал: ${window}`,
+    fmt`Свій інтервал: ${code(example)}`,
+  ]);
+};
+
+export const formatQuietHoursInvalidMessage = (): FormattedString => {
+  return joinLines([
+    fmt`ℹ️ ${bold("Невірний формат команди.")}`,
+    fmt`Приклад: ${code("/quiet schedule 22:00-06:00")} або ${code("/quiet power 23:00-07:00")}`,
+    fmt`Увімк/вимк: ${code("/quiet schedule off")} · ${code("/quiet power on")}`,
   ]);
 };

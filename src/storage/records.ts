@@ -12,17 +12,34 @@ import {
 } from "valibot";
 import { normalizePayload, type MessagePayload } from "../bot/format.ts";
 import { createTelegramApi, type BotInfo } from "../bot/sender.ts";
+import {
+  DEFAULT_POWER_QUIET_HOURS,
+  DEFAULT_SCHEDULE_QUIET_HOURS,
+  type QuietHoursConfig,
+} from "../config/quiet-hours.ts";
 import type { Snapshot } from "../monitor/state.ts";
 import { normalizeOutageCache, outageCacheSchema, type OutageCache } from "../outages/schemas.ts";
 
 export const HOME_STORAGE_KEY = "home";
 export const OUTAGE_STORAGE_KEY = "outages";
+export const ALERT_BASELINE_STORAGE_KEY = "outage_alert_baseline";
 export const PREFERENCES_STORAGE_KEY = "preferences";
 const BOT_INFO_STORAGE_KEY = "bot_info";
 
+export interface QueuedAlert extends MessagePayload {
+  silent?: boolean;
+}
+
 export interface StoredHome extends Snapshot {
-  queue: MessagePayload[];
+  queue: QueuedAlert[];
   retry: number;
+}
+
+export interface StoredPreferences {
+  scheduleAlertsEnabled: boolean;
+  scheduleQuietHours: QuietHoursConfig;
+  powerQuietHours: QuietHoursConfig;
+  pendingScheduleAlert: boolean;
 }
 
 const formattedEntitySchema = object({
@@ -34,6 +51,7 @@ const formattedEntitySchema = object({
 const storedMessagePayloadSchema = object({
   text: string(),
   entities: optional(array(formattedEntitySchema)),
+  silent: optional(boolean()),
 });
 
 const storedQueueItemSchema = union([string(), storedMessagePayloadSchema]);
@@ -47,8 +65,18 @@ const storedHomeSchema = object({
   retry: number(),
 });
 
+const quietHoursSchema = object({
+  enabled: boolean(),
+  startMinutes: number(),
+  endMinutes: number(),
+});
+
 const storedPreferencesSchema = object({
-  scheduleAlertsEnabled: boolean(),
+  scheduleAlertsEnabled: optional(boolean()),
+  quietHours: optional(quietHoursSchema),
+  scheduleQuietHours: optional(quietHoursSchema),
+  powerQuietHours: optional(quietHoursSchema),
+  pendingScheduleAlert: optional(boolean()),
 });
 
 const cachedBotInfoSchema = object({
@@ -83,6 +111,36 @@ const tokenFingerprint = async (token: string): Promise<string> => {
     .join("");
 };
 
+const isValidQuietHours = (value: QuietHoursConfig): boolean => {
+  return (
+    Number.isSafeInteger(value.startMinutes) &&
+    Number.isSafeInteger(value.endMinutes) &&
+    value.startMinutes >= 0 &&
+    value.startMinutes < 1440 &&
+    value.endMinutes >= 0 &&
+    value.endMinutes < 1440 &&
+    value.startMinutes !== value.endMinutes
+  );
+};
+
+const readCacheRecord = async (
+  storage: DurableObjectStorage,
+  key: string,
+): Promise<OutageCache | undefined> => {
+  const raw = await storage.get(key);
+  if (raw === undefined) {
+    return undefined;
+  }
+
+  const parsed = safeParse(outageCacheSchema, raw);
+  if (!parsed.success) {
+    console.error(`Ignoring corrupt outage record (${key})`);
+    return undefined;
+  }
+
+  return normalizeOutageCache(parsed.output);
+};
+
 export const toSnapshot = (state: StoredHome): Snapshot => {
   const snapshot: Snapshot = {
     last: state.last,
@@ -113,16 +171,22 @@ export const readStoredHome = async (
     throw new Error("Stored home state is corrupt");
   }
 
-  const queue = parsed.output.queue.map((item) => {
+  const queue: QueuedAlert[] = parsed.output.queue.map((item) => {
     if (typeof item === "string") {
       return normalizePayload(item);
     }
 
+    const entry: QueuedAlert = { text: item.text };
+
     if (item.entities !== undefined) {
-      return { text: item.text, entities: item.entities };
+      entry.entities = item.entities;
     }
 
-    return { text: item.text };
+    if (item.silent === true) {
+      entry.silent = true;
+    }
+
+    return entry;
   });
 
   const next: StoredHome = {
@@ -146,25 +210,53 @@ export const readStoredHome = async (
 export const readStoredOutages = async (
   storage: DurableObjectStorage,
 ): Promise<OutageCache | undefined> => {
-  const raw = await storage.get(OUTAGE_STORAGE_KEY);
-  if (raw === undefined) {
-    return undefined;
-  }
-
-  const parsed = safeParse(outageCacheSchema, raw);
-  if (!parsed.success) {
-    console.error("Ignoring corrupt outage cache");
-    return undefined;
-  }
-
-  return normalizeOutageCache(parsed.output);
+  return await readCacheRecord(storage, OUTAGE_STORAGE_KEY);
 };
 
-export const readStoredAlertsEnabled = async (storage: DurableObjectStorage): Promise<boolean> => {
+export const readAlertBaseline = async (
+  storage: DurableObjectStorage,
+): Promise<OutageCache | undefined> => {
+  return await readCacheRecord(storage, ALERT_BASELINE_STORAGE_KEY);
+};
+
+export const readStoredPreferences = async (
+  storage: DurableObjectStorage,
+): Promise<StoredPreferences> => {
   const raw = await storage.get(PREFERENCES_STORAGE_KEY);
   const parsed = safeParse(storedPreferencesSchema, raw);
 
-  return parsed.success ? parsed.output.scheduleAlertsEnabled : true;
+  if (!parsed.success) {
+    return {
+      scheduleAlertsEnabled: true,
+      scheduleQuietHours: DEFAULT_SCHEDULE_QUIET_HOURS,
+      powerQuietHours: DEFAULT_POWER_QUIET_HOURS,
+      pendingScheduleAlert: false,
+    };
+  }
+
+  const rawScheduleQuiet = parsed.output.scheduleQuietHours ?? parsed.output.quietHours;
+  const scheduleQuietHours =
+    rawScheduleQuiet && isValidQuietHours(rawScheduleQuiet)
+      ? rawScheduleQuiet
+      : DEFAULT_SCHEDULE_QUIET_HOURS;
+
+  const rawPowerQuiet = parsed.output.powerQuietHours;
+  const powerQuietHours =
+    rawPowerQuiet && isValidQuietHours(rawPowerQuiet) ? rawPowerQuiet : DEFAULT_POWER_QUIET_HOURS;
+
+  return {
+    scheduleAlertsEnabled: parsed.output.scheduleAlertsEnabled ?? true,
+    scheduleQuietHours,
+    powerQuietHours,
+    pendingScheduleAlert: parsed.output.pendingScheduleAlert ?? false,
+  };
+};
+
+export const saveStoredPreferences = async (
+  storage: DurableObjectStorage,
+  prefs: StoredPreferences,
+): Promise<void> => {
+  await storage.put(PREFERENCES_STORAGE_KEY, prefs);
 };
 
 export const getOrFetchBotInfo = async (

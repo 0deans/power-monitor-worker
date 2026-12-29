@@ -5,6 +5,7 @@ export type BotCommand =
   | "last"
   | "schedule"
   | "alerts"
+  | "quiet"
   | "info"
   | "help";
 
@@ -17,6 +18,7 @@ export const BOT_COMMANDS: readonly BotCommandInfo[] = [
   { command: "status", description: "Чи є зараз світло" },
   { command: "schedule", description: "Графік відключень" },
   { command: "alerts", description: "Сповіщення про зміни графіків" },
+  { command: "quiet", description: "Тиха ніч (без нічних сповіщень)" },
   { command: "uptime", description: "Скільки триває поточний стан" },
   { command: "last", description: "Останнє відключення" },
   { command: "info", description: "Налаштування бота" },

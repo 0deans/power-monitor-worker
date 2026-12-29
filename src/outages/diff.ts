@@ -78,8 +78,13 @@ const classifyNewDay = (
     return buildDayChange(offset, next.dateKey, "emergency_started");
   }
 
-  if (next.status === "NoOutages" || next.slots.length === 0) {
+  if (next.status === "NoOutages") {
     return hadBaseline ? buildDayChange(offset, next.dateKey, "no_outages_planned") : undefined;
+  }
+
+  // Ignore empty ScheduleApplies placeholders published during midnight rollover.
+  if (next.slots.length === 0) {
+    return undefined;
   }
 
   return buildDayChange(offset, next.dateKey, "schedule_appeared", [], next.slots);
